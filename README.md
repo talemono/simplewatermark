@@ -1,6 +1,6 @@
 # SimpleWatermark
 
-[![Tests](https://github.com/talemono/watermark-simple/actions/workflows/test.yml/badge.svg)](https://github.com/talemono/watermark-simple/actions/workflows/test.yml) ![Python](https://img.shields.io/badge/python-3.8%2B-blue.svg) ![License](https://img.shields.io/badge/license-MIT-green.svg) ![UI](https://img.shields.io/badge/interface-CLI_%2B_Qt_GUI-purple.svg)
+[![Tests](https://github.com/talemono/simplewatermark/actions/workflows/test.yml/badge.svg)](https://github.com/talemono/simplewatermark/actions/workflows/test.yml) ![Python](https://img.shields.io/badge/python-3.8%2B-blue.svg) ![License](https://img.shields.io/badge/license-MIT-green.svg) ![UI](https://img.shields.io/badge/interface-CLI_%2B_Qt_GUI-purple.svg)
 
 Tiny tool to add a watermark (text or logo) to images, either from the command line or using a small graphical interface.
 
