@@ -194,17 +194,24 @@ def calculate_position(
     base_w, base_h = base_size
     over_w, over_h = overlay_size
 
-    if position == "top-left":
-        return margin, margin
-    if position == "top-right":
-        return base_w - over_w - margin, margin
-    if position == "bottom-left":
-        return margin, base_h - over_h - margin
-    if position == "center":
-        return (base_w - over_w) // 2, (base_h - over_h) // 2
+    # Coordenadas en función de filas/columnas lógicas
+    # filas: top / middle / bottom
+    # columnas: left / center / right
+    if position in {"top-left", "top-center", "top-right"}:
+        y = margin
+    elif position in {"middle-left", "center", "middle-right"}:
+        y = (base_h - over_h) // 2
+    else:  # bottom-*
+        y = base_h - over_h - margin
 
-    # bottom-right por defecto
-    return base_w - over_w - margin, base_h - over_h - margin
+    if position in {"top-left", "middle-left", "bottom-left"}:
+        x = margin
+    elif position in {"top-center", "center", "bottom-center"}:
+        x = (base_w - over_w) // 2
+    else:  # *-right
+        x = base_w - over_w - margin
+
+    return x, y
 
 
 def parse_args() -> argparse.Namespace:
