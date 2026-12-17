@@ -1,4 +1,4 @@
-"""Tests for simplewatermark.core (watermark logic, no GUI)."""
+"""Tests for simplewatermark.core (backward-compatible v0.1 API, no GUI)."""
 
 import pytest
 from PIL import Image
@@ -12,7 +12,7 @@ from simplewatermark.core import (
     calculate_position,
     prepare_logo_for_image,
 )
-
+from simplewatermark.errors import ErrorCode, WatermarkError
 
 # --- _parse_color ---
 
@@ -34,29 +34,34 @@ def test_parse_color_rgb_format():
 
 
 def test_parse_color_empty_raises():
-    with pytest.raises(ValueError, match="vacío"):
+    with pytest.raises(WatermarkError) as exc:
         _parse_color("")
+    assert isinstance(exc.value, ValueError)
+    assert exc.value.code == ErrorCode.INVALID_COLOR.value
 
 
 def test_parse_color_hex_invalid_length_raises():
-    with pytest.raises(ValueError, match="hex inválido"):
-        _parse_color("#FFF")
-    with pytest.raises(ValueError, match="hex inválido"):
-        _parse_color("#FFFFFFFF")
+    for bad in ("#FFF", "#FFFFFFFF"):
+        with pytest.raises(WatermarkError) as exc:
+            _parse_color(bad)
+        assert isinstance(exc.value, ValueError)
+        assert exc.value.code == ErrorCode.INVALID_COLOR.value
 
 
 def test_parse_color_rgb_invalid_parts_raises():
-    with pytest.raises(ValueError, match="Color inválido"):
-        _parse_color("1,2")
-    with pytest.raises(ValueError, match="Color inválido"):
-        _parse_color("1,2,3,4")
+    for bad in ("1,2", "1,2,3,4"):
+        with pytest.raises(WatermarkError) as exc:
+            _parse_color(bad)
+        assert isinstance(exc.value, ValueError)
+        assert exc.value.code == ErrorCode.INVALID_COLOR.value
 
 
 def test_parse_color_rgb_out_of_range_raises():
-    with pytest.raises(ValueError, match="fuera de rango"):
-        _parse_color("-1, 0, 0")
-    with pytest.raises(ValueError, match="fuera de rango"):
-        _parse_color("0, 256, 0")
+    for bad in ("-1, 0, 0", "0, 256, 0"):
+        with pytest.raises(WatermarkError) as exc:
+            _parse_color(bad)
+        assert isinstance(exc.value, ValueError)
+        assert exc.value.code == ErrorCode.INVALID_COLOR.value
 
 
 # --- _luminance ---
