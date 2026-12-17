@@ -8,10 +8,17 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        python-version: ["3.8", "3.11", "3.12"]
+        os: [ubuntu-latest]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        include:
+          - os: macos-latest
+            python-version: "3.12"
+          - os: windows-latest
+            python-version: "3.12"
 
     steps:
       - uses: actions/checkout@v4
@@ -21,8 +28,48 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
+      - name: Install package with test and lint dependencies
+        run: pip install -e ".[test]" ruff
+
+      - name: Run ruff
+        run: ruff check src tests
+
+      - name: Run pytest
+        run: pytest -v -m "not slow"
+
+  scale-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Install package with test dependencies
         run: pip install -e ".[test]"
 
-      - name: Run pytest
-        run: pytest -v
+      - name: Run scale tests
+        run: pytest -v -m slow
+
+  gui-import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Qt system libraries
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0
+
+      - name: Install package with GUI dependencies
+        run: pip install -e ".[gui]"
+
+      - name: Verify GUI module imports with PySide6
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -c "import simplewatermark.gui as g; assert g._PYSIDE6_AVAILABLE"
