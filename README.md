@@ -28,15 +28,22 @@ The GUI is built with **PySide6 / Qt**:
 simplewatermark-gui
 ```
 
+### Screenshots
+
+| Initial view | Text watermark & batch list | Logo watermark |
+| :---: | :---: | :---: |
+| ![Initial GUI](docs/screenshots/gui_initial.png) | ![Text watermark GUI](docs/screenshots/gui_text_watermark.png) | ![Logo watermark GUI](docs/screenshots/gui_logo_watermark.png) |
+
 Basic steps (single image):
 
 - Choose the input image.
 - Choose whether you want **text** or **logo** watermark.
-- Adjust position, opacity, margin and size/scale.
+- Adjust position, rotation, opacity, margin and size/scale.
 - You can **preview** and then **save** wherever you want.
 
 Extra options:
 
+- **Rotation**: rotate the base image in 90° steps (`↺` / `↻`).
 - **Output format**: same as original, JPG or PNG (applies to both single save and ZIP).
 - **Preserve transparency**: when enabled and the format supports alpha (PNG/WEBP), the alpha channel is kept.
 - **Extra shadow** (text): improves legibility without having to increase opacity too much.
@@ -78,7 +85,9 @@ simplewatermark-cli input.jpg --logo logo.png
 
 ### Useful options
 
+- `-o`, `--output`: output file path (defaults to `<input_name>_wm.<ext>`)
 - `--position`: `top-left`, `top-right`, `bottom-left`, `bottom-right` (default), `center`
+- `--rotate`: rotate the base image clockwise in degrees (multiples of 90 recommended)
 - `--opacity`: integer from 0 to 255 (default `150`)
 - `--opacity-pct`: percentage 0 to 100 (if used, overrides `--opacity`)
 - `--margin`: margin to the image border in pixels (default `20`)
@@ -123,7 +132,9 @@ simplewatermark-cli input.jpg --logo logo.png
 
 ### Opciones útiles
 
+- `-o`, `--output`: ruta de salida (por defecto: `<nombre>_wm.<ext>`)
 - `--position`: `top-left`, `top-right`, `bottom-left`, `bottom-right` (default), `center`
+- `--rotate`: rota la imagen base en sentido horario en grados (se recomiendan múltiplos de 90)
 - `--opacity`: número de 0 a 255 (default `150`)
 - `--opacity-pct`: porcentaje 0 a 100 (si se usa, reemplaza `--opacity`)
 - `--margin`: margen al borde en píxeles (default `20`)
@@ -143,3 +154,18 @@ simplewatermark-cli foto.png --text "demo" --position center --opacity 100
 # Logo en la esquina superior derecha, más chico
 simplewatermark-cli foto.png --logo logo.png --position top-right --scale 0.15
 ```
+
+## Development & Tests
+
+Install the package with test dependencies and run `pytest`:
+
+```bash
+pip install -e ".[test]"
+pytest -v
+```
+
+## Changelog & License
+
+- See [CHANGELOG.md](CHANGELOG.md) for release history.
+- Licensed under the [MIT License](LICENSE).
+
