@@ -29,7 +29,7 @@ pipx install "simplewatermark[heic]"
 
 ### 2. Install the Agent Skill
 
-Copy [`skills/simplewatermark/`](skills/simplewatermark/SKILL.md) to your agent's skills folder:
+Copy [`skills/simplewatermark/`](https://github.com/talemono/simplewatermark/blob/main/skills/simplewatermark/SKILL.md) to your agent's skills folder:
 
 - **Claude Code:** `~/.claude/skills/simplewatermark/SKILL.md` (or `.claude/skills/simplewatermark/SKILL.md` per project)
 - **Codex / shared agents:** `~/.codex/skills/simplewatermark/SKILL.md` or `.agents/skills/simplewatermark/SKILL.md`
@@ -98,14 +98,16 @@ simplewatermark id.jpg --text "Only for rental at Pérez Realty – {date}" \
 `simplewatermark` and `simplewatermark-cli` point to the same CLI entrypoint (you can also run `python -m simplewatermark`).
 
 ```text
-simplewatermark [INPUTS...] (--text TEXT | --logo PATH | --preset PATH) [options]
+simplewatermark INPUTS... --text TEXT [--preset PATH] [options]
+simplewatermark INPUTS... --logo PATH [--preset PATH] [options]
+simplewatermark INPUTS... --preset PATH [options]
 simplewatermark preset init PATH [watermark/output options]
 simplewatermark preset show PATH
 ```
 
 ### Input & output
 
-- `INPUTS`: one or more files, folders, or glob patterns (`*.jpg`).
+- `INPUTS`: one or more required files, folders, or glob patterns (`*.jpg`).
 - `-o`, `--output`: output file path (single input image only).
 - `--output-dir`: target directory (preserves subfolder structure under directory inputs).
 - `--zip`: stream all outputs directly into a `.zip` archive (auto-deduplicates name collisions).
@@ -115,20 +117,20 @@ simplewatermark preset show PATH
 
 ### Watermark, tiling & templates
 
-- `--text`: watermark text. Supports `{date}`, `{datetime}`, `{filename}`, and `{index}` (escape literal braces with `{{`/`}}`).
+- `--text`: watermark text. Supports `{date}`, `{datetime}`, `{filename}` (includes extension), and `{index}` (1-based); escape literal braces with `{{`/`}}`.
 - `--date-format`: `strftime` format for `{date}` (default: `%Y-%m-%d`).
-- `--text-scale`: text size relative to shortest image side (default: `0.04`).
-- `--font-size`: fixed text size in pixels (overrides `--text-scale`).
+- `--text-scale`: text size relative to shortest image side (default: `0.04`; mutually exclusive with `--font-size` on the CLI).
+- `--font-size`: fixed text size in pixels (overrides default/preset `text_scale`; mutually exclusive with `--text-scale` on the CLI).
 - `--font`: path to a `.ttf` or `.otf` font file (defaults to bundled DejaVu Sans).
 - `--text-color`: `#RRGGBB` or `r,g,b` (default: `#FFFFFF`).
-- `--strong-shadow`: add extra contrast outline around text.
+- `--strong-shadow` / `--no-strong-shadow`: add extra contrast outline around text.
 - `--logo`: path to logo image file.
 - `--scale`: logo size relative to image basis (default: `0.25`).
 - `--scale-basis` / `--logo-scale-basis`: `width` (default) or `longest` (keeps logo size consistent across portrait and landscape shots).
-- `--logo-sharpen`: apply light sharpening after scaling the logo.
+- `--logo-sharpen` / `--no-logo-sharpen`: apply light sharpening after scaling the logo.
 - `--position`: `bottom-right` (default), `bottom-left`, `top-right`, `top-left`, `center`.
-- `--margin` / `--margin-pct`: edge margin in pixels (default: `20`) or percentage of shortest side (`0–50`).
-- `--opacity` / `--opacity-pct`: `0–255` (default: `150`) or `0–100`.
+- `--margin` / `--margin-pct`: edge margin in pixels (default: `20`) or percentage of shortest side (`0–50`; mutually exclusive on the CLI).
+- `--opacity` / `--opacity-pct`: `0–255` (default: `150`) or `0–100` (mutually exclusive on the CLI).
 - `--tile` / `--no-tile`: repeat the watermark across the whole image in a diagonal brick grid.
 - `--tile-angle`: rotation angle in degrees (default: `30`).
 - `--tile-spacing`: spacing multiplier between tiles (default: `1.0`).
@@ -138,12 +140,12 @@ simplewatermark preset show PATH
 
 - `--max-side`: downscale so the longest side is at most N pixels before watermarking (never upscales).
 - `--max-pixels`: override Pillow's pixel safety limit for ultra-high-resolution cameras.
-- `--format`: `same` (default), `jpg`, `png`, or `webp`.
+- `--format`: `same` (default; `.heic`/`.heif` inputs save as `.jpg`), `jpg`, `png`, or `webp`.
 - `--quality`: JPEG/WEBP quality `1–100` (default: `90`).
-- `--background`: fill color when flattening transparency to JPEG (default: `#FFFFFF`).
+- `--background`: fill color for any flattened output — JPEG, BMP, or PNG/WEBP/TIFF with `--no-preserve-alpha` (default: `#FFFFFF`).
 - `--preserve-alpha` / `--no-preserve-alpha`: keep transparency for PNG/WEBP/TIFF (default: enabled).
 - `--metadata`: `strip` (default — removes EXIF/GPS) or `keep` (preserves camera EXIF, resets `Orientation=1`, strips GPS).
-- `--keep-gps`: keep GPS coordinates when `--metadata keep` is set.
+- `--keep-gps` / `--no-keep-gps`: keep GPS coordinates when `--metadata keep` is set.
 - `--copyright`: write EXIF `Copyright` and `Artist` tags (works with both `strip` and `keep`).
 - ICC color profiles are always preserved on JPEG, PNG, WEBP, and TIFF outputs.
 
@@ -167,14 +169,14 @@ simplewatermark preset show PATH
 }
 ```
 
-Relative `logo` and `font` paths inside a preset are resolved relative to the preset file itself. Precedence order: **defaults < preset < CLI flags**.
+Relative `logo` and `font` paths inside a preset are resolved relative to the preset file itself. Precedence order: **defaults < preset < CLI flags** (`--preset` can be used alone or combined with `--text`/`--logo` and any override flags).
 
 ### Automation flags, JSON output & exit codes
 
 - `--dry-run`: validate inputs and report planned output paths/dimensions without writing files.
 - `--json`: emit a single structured JSON object to `stdout`.
 - `--json-summary-only`: emit JSON summary counters and failed items only (ideal for thousands of files).
-- `--quiet`: suppress human-readable `stdout` summary.
+- `--quiet`: suppress human-readable `stdout` summary while keeping `stderr` error messages.
 
 ```json
 {
@@ -194,7 +196,7 @@ Relative `logo` and `font` paths inside a preset are resolved relative to the pr
 Exit codes:
 - `0`: all items succeeded (or skipped via `--on-exists skip`).
 - `1`: batch completed with one or more per-item failures.
-- `2`: invalid arguments, preset, template, color, or missing logo/font (nothing processed).
+- `2`: invalid arguments, preset, template, color, missing/unreadable logo or font, or fatal pre-flight/ZIP errors (nothing processed).
 - `3`: no supported input images found (`no_inputs`).
 
 ---
@@ -212,7 +214,7 @@ The GUI supports **English** and **Spanish** (`Language` selector inside the win
 
 | Initial view | Text watermark & batch list | Logo watermark |
 | :---: | :---: | :---: |
-| ![Initial GUI](docs/screenshots/gui_initial.png) | ![Text watermark GUI](docs/screenshots/gui_text_watermark.png) | ![Logo watermark GUI](docs/screenshots/gui_logo_watermark.png) |
+| ![Initial GUI](https://raw.githubusercontent.com/talemono/simplewatermark/main/docs/screenshots/gui_initial.png) | ![Text watermark GUI](https://raw.githubusercontent.com/talemono/simplewatermark/main/docs/screenshots/gui_text_watermark.png) | ![Logo watermark GUI](https://raw.githubusercontent.com/talemono/simplewatermark/main/docs/screenshots/gui_logo_watermark.png) |
 
 ---
 
@@ -229,6 +231,6 @@ pytest -v -m slow
 
 ## Changelog & License
 
-- See [CHANGELOG.md](CHANGELOG.md) for release history.
-- Licensed under the [MIT License](LICENSE).
-- Bundles `DejaVuSans.ttf` under the Bitstream Vera / DejaVu license ([assets/fonts/LICENSE](src/simplewatermark/assets/fonts/LICENSE)).
+- See [CHANGELOG.md](https://github.com/talemono/simplewatermark/blob/main/CHANGELOG.md) for release history.
+- Licensed under the [MIT License](https://github.com/talemono/simplewatermark/blob/main/LICENSE).
+- Bundles `DejaVuSans.ttf` under the Bitstream Vera / DejaVu license ([assets/fonts/LICENSE](https://github.com/talemono/simplewatermark/blob/main/src/simplewatermark/assets/fonts/LICENSE)).

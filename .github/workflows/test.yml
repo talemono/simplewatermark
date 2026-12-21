@@ -6,7 +6,26 @@ on:
   pull_request:
     branches: [main, master]
 
+permissions:
+  contents: read
+
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ruff
+        run: pip install "ruff>=0.5"
+
+      - name: Run ruff
+        run: ruff check src tests
+
   test:
     runs-on: ${{ matrix.os }}
     strategy:
@@ -28,14 +47,68 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Install package with test and lint dependencies
-        run: pip install -e ".[test]" ruff
-
-      - name: Run ruff
-        run: ruff check src tests
+      - name: Install package with test dependencies
+        run: pip install -e ".[test]"
 
       - name: Run pytest
         run: pytest -v -m "not slow"
+
+  wheel-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build wheel and sdist
+        run: |
+          pip install build twine
+          python -m build
+          twine check dist/*
+
+      - name: Verify non-editable wheel install, package-data, and CLI entry points
+        run: |
+          python -m venv /tmp/wheel-venv
+          /tmp/wheel-venv/bin/pip install dist/*.whl
+          cd /tmp
+          /tmp/wheel-venv/bin/simplewatermark --version
+          /tmp/wheel-venv/bin/simplewatermark-cli --version
+          /tmp/wheel-venv/bin/python - <<'PY'
+          import importlib.resources as res
+          import subprocess
+          import tempfile
+          from pathlib import Path
+
+          from PIL import Image, ImageFont
+          from simplewatermark.fonts import load_font
+
+          font_dir = res.files("simplewatermark") / "assets" / "fonts"
+          assert (font_dir / "DejaVuSans.ttf").is_file(), "DejaVuSans.ttf missing from wheel"
+          assert (font_dir / "LICENSE").is_file(), "Bundled font LICENSE missing from wheel"
+          loaded = load_font(24)
+          assert isinstance(loaded, ImageFont.FreeTypeFont), f"Expected FreeTypeFont, got {type(loaded)}"
+
+          gui_proc = subprocess.run(
+              ["/tmp/wheel-venv/bin/simplewatermark-gui"],
+              capture_output=True,
+              text=True,
+          )
+          assert gui_proc.returncode == 2, f"Expected exit 2 without PySide6, got {gui_proc.returncode}"
+
+          with tempfile.TemporaryDirectory() as tmp:
+              img_path = Path(tmp) / "sample.jpg"
+              Image.new("RGB", (200, 120), (120, 160, 200)).save(img_path, format="JPEG")
+              cli_proc = subprocess.run(
+                  ["/tmp/wheel-venv/bin/simplewatermark", str(img_path), "--text", "Smoke", "--json"],
+                  capture_output=True,
+                  text=True,
+                  check=True,
+              )
+              assert '"ok": 1' in cli_proc.stdout
+          PY
 
   scale-tests:
     runs-on: ubuntu-latest
@@ -69,7 +142,8 @@ jobs:
       - name: Install package with GUI dependencies
         run: pip install -e ".[gui]"
 
-      - name: Verify GUI module imports with PySide6
+      - name: Verify GUI initializes offscreen with PySide6
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -c "import simplewatermark.gui as g; assert g._PYSIDE6_AVAILABLE"
+        run: |
+          python -c "import simplewatermark.gui as g; assert g._PYSIDE6_AVAILABLE; app = g.QApplication([]); w = g.WatermarkWindow(); w.close(); app.quit()"

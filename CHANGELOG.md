@@ -22,10 +22,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed (Breaking)
 
-- Minimum supported Python version raised from `3.8` to `3.10`.
+- Minimum supported Python version raised from `3.8` to `3.10`, and minimum `Pillow` version raised from `>=10.0.0` to `>=10.1.0`.
 - `PySide6` moved from required dependencies to the optional `[gui]` extra (`pip install "simplewatermark[gui]"`). Running `simplewatermark-gui` without PySide6 prints an install hint and exits with code `2`.
+- Default `--on-exists` behavior changed from silent overwrite to `error` (existing outputs now fail with `output_exists` unless `--on-exists overwrite` or `--on-exists skip` is passed).
+- Default CLI text sizing changed from fixed `--font-size 32` to relative `--text-scale 0.04`, and `--opacity` / `--opacity-pct` are now mutually exclusive on the CLI.
+- Literal `{` and `}` characters in `--text` are now parsed as template placeholders and fail with `invalid_template` unless escaped as `{{` / `}}`.
+- Removed `simplewatermark.core:main` and `simplewatermark.core:parse_args` (CLI entrypoint moved to `simplewatermark.cli:main`; the `simplewatermark-cli` console script continues to work).
 - CLI metadata handling now strips EXIF/GPS by default (`--metadata strip`) and preserves alpha for PNG/WEBP/TIFF outputs (`--preserve-alpha`).
-- CLI arguments, help text, and error messages are now in English with stable error codes; `ValueError` validation errors inherit from `WatermarkError`.
+- CLI arguments, help text, and error messages are now in English with stable error codes; validation errors raise `WatermarkValueError` (a subclass of both `WatermarkError` and `ValueError`).
 
 ### Fixed
 

@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,13 +7,13 @@ name = "simplewatermark"
 version = "0.2.0"
 description = "Fast, local watermarking for photos — built for online stores, photographers and AI agents"
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE", "src/simplewatermark/assets/fonts/LICENSE"]
 requires-python = ">=3.10"
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Intended Audience :: End Users/Desktop",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
@@ -36,6 +36,7 @@ dev = ["pytest>=7.0.0", "ruff>=0.5", "build", "twine"]
 Homepage = "https://github.com/talemono/simplewatermark"
 Repository = "https://github.com/talemono/simplewatermark"
 Issues = "https://github.com/talemono/simplewatermark/issues"
+Changelog = "https://github.com/talemono/simplewatermark/blob/main/CHANGELOG.md"
 
 [project.scripts]
 simplewatermark = "simplewatermark.cli:main"

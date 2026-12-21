@@ -15,6 +15,9 @@ on:
           - testpypi
           - pypi
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -26,10 +29,44 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Build distributions
+      - name: Build and verify distributions
         run: |
-          pip install build
+          pip install build twine
           python -m build
+          twine check dist/*
+
+      - name: Verify tag matches package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          python -m venv /tmp/release-verify
+          /tmp/release-verify/bin/pip install dist/*.whl
+          /tmp/release-verify/bin/python - <<'PY'
+          import os
+          import tomllib
+          from pathlib import Path
+
+          import simplewatermark
+
+          pyproject_version = tomllib.loads(
+              Path("pyproject.toml").read_text(encoding="utf-8")
+          )["project"]["version"]
+          module_version = simplewatermark.__version__
+          tag_name = os.environ["TAG_NAME"]
+
+          if pyproject_version != module_version:
+              raise SystemExit(
+                  f"Version mismatch: pyproject.toml has {pyproject_version!r} "
+                  f"but simplewatermark.__version__ has {module_version!r}"
+              )
+          expected_tag = f"v{pyproject_version}"
+          if tag_name != expected_tag:
+              raise SystemExit(
+                  f"Tag mismatch: ref {tag_name!r} does not match expected {expected_tag!r}"
+              )
+          print(f"Verified tag {tag_name} matches package version {pyproject_version}")
+          PY
 
       - name: Upload distribution artifacts
         uses: actions/upload-artifact@v4
@@ -39,7 +76,7 @@ jobs:
 
   publish-pypi:
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.target == 'pypi')
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.target == 'pypi')
     runs-on: ubuntu-latest
     environment:
       name: pypi

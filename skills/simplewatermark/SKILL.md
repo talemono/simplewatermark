@@ -18,7 +18,7 @@ simplewatermark --version
 If `simplewatermark` is not installed:
 - Run directly without permanent install: `uvx simplewatermark ...`
 - Or install globally: `pipx install simplewatermark`
-- If the user has iPhone `.heic`/`.heif` photos: `pipx install "simplewatermark[heic]"` (or `uvx --with pillow-heif simplewatermark ...`)
+- If the user has iPhone `.heic`/`.heif` photos: `pipx install "simplewatermark[heic]"` (or `uvx --with pillow-heif simplewatermark ...`). Note that `.heic`/`.heif` inputs save as `.jpg` when `--format same` is used.
 
 ## Rules
 
@@ -36,7 +36,7 @@ If `simplewatermark` is not installed:
 # Save a brand preset once (optional)
 simplewatermark preset init .watermark.json \
   --logo logo.png --position bottom-right --scale 0.18 --scale-basis longest \
-  --format webp --max-side 1600
+  --format webp --max-side 1600 --json
 
 # Preview, then process
 simplewatermark products/ --preset .watermark.json --output-dir products_wm/ --dry-run --json
@@ -68,23 +68,48 @@ simplewatermark id.jpg --text "Only for rental at Acme Realty – {date}" \
   --tile --tile-angle 30 --opacity-pct 35 --text-scale 0.05 --json
 ```
 
-Template variables supported in `--text`: `{date}`, `{datetime}`, `{filename}`, `{index}`.
+Template variables supported in `--text`: `{date}`, `{datetime}`, `{filename}` (includes extension), `{index}` (1-based). Escape literal braces with `{{`/`}}`.
 
 ## Exit Codes & Error Handling
 
 - `0`: all images succeeded (or were skipped per `--on-exists skip`)
-- `1`: batch ran, but one or more images failed (`items[].status == "error"`)
-- `2`: fatal argument/configuration/preset/logo/font error (`error.code`)
-- `3`: no supported images found (`no_inputs`)
+- `1`: batch ran, but one or more images failed (`items[].status == "error"`, inspect `items[].code` and `items[].message`)
+- `2`: fatal argument, configuration, preset, logo, font, or pre-flight/ZIP error (inspect top-level `error.code` and `error.message`)
+- `3`: no supported images found (top-level `error.code == "no_inputs"`)
+
+### Fatal error JSON envelope (exit `2` or `3`)
+
+```json
+{
+  "schema_version": 1,
+  "tool": "simplewatermark",
+  "version": "0.2.0",
+  "error": { "code": "invalid_preset", "message": "Preset ..." }
+}
+```
+
+### Fatal error codes (`error.code`, exit `2` or `3`)
 
 | `error.code` | Action |
 |---|---|
+| `invalid_arguments` | Fix conflicting or missing CLI flags (check `error.message`). |
+| `invalid_color` | Use `#RRGGBB` or `r,g,b` (0–255). |
+| `invalid_template` | Use only `{date}`, `{datetime}`, `{filename}`, `{index}` (escape literal braces with `{{`/`}}`). |
+| `invalid_preset` | Inspect `error.message`, edit the JSON preset file to fix invalid keys/values, then validate with `simplewatermark preset show <path> --json`. |
 | `logo_not_found` | Ask the user for the correct logo path. |
 | `font_not_found` | Ask for a valid `.ttf`/`.otf` path or omit `--font` to use the bundled font. |
-| `invalid_preset` | Run `simplewatermark preset show <path>` or fix invalid keys in the JSON preset. |
-| `invalid_template` | Use only `{date}`, `{datetime}`, `{filename}`, `{index}` (escape literal braces with `{{`/`}}`). |
-| `invalid_color` | Use `#RRGGBB` or `r,g,b` (0–255). |
-| `output_exists` | Re-run with `--on-exists skip` or `--on-exists overwrite`, or choose another `--output-dir`. |
-| `image_too_large` | Retry with a higher `--max-pixels` if the user confirms it is a legitimate high-res photo. |
-| `cannot_open_image` | Report the unreadable/corrupt file to the user (other images in a batch still proceed). |
-| `no_inputs` | Check folder path or pass `--recursive` if images are in subfolders. |
+| `no_inputs` | Check folder path or pass `--recursive` if images are in subfolders (exit `3`). |
+
+> Note: `file_not_found`, `cannot_open_image`, `image_too_large`, `output_exists`, `would_overwrite_input`, and `write_failed` (listed below) can also appear as fatal `error.code` (exit `2`) during pre-flight checks (e.g., missing `--preset`, unreadable/oversized `--logo`, existing/unwritable `--zip`, or preset write failure).
+
+### Per-item error codes (`items[].code`, exit `1`)
+
+| `items[].code` | Action |
+|---|---|
+| `file_not_found` | Verify the explicit input path exists (or check `--preset` path if fatal). |
+| `unsupported_format` | For `.heic`/`.heif`, install `simplewatermark[heic]` (`pillow-heif`) or run via `uvx --with pillow-heif simplewatermark ...`; otherwise skip or convert unsupported files. |
+| `cannot_open_image` | Report the unreadable/corrupt file to the user (other images in a batch still proceed; fatal if `--logo` is unreadable). |
+| `image_too_large` | Retry with a higher `--max-pixels` if the user confirms it is a legitimate high-res photo (fatal if `--logo` exceeds the limit). |
+| `output_exists` | Re-run with `--on-exists skip` or `--on-exists overwrite`, or choose another `--output-dir` / `--zip` path. |
+| `would_overwrite_input` | Keep the default `_wm` suffix, use `--output-dir`, or write to a different `--zip` path so no input file is overwritten. |
+| `write_failed` | Check destination permissions, disk space, filename length, or format limits (e.g., WebP 16,383 px max side or 64 KB JPEG EXIF limit). |
