@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import glob
+import math
 import os
 import tempfile
 import zipfile
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from PIL import ExifTags, Image, UnidentifiedImageError
+from PIL import Image
 
 from .config import OutputConfig, WatermarkConfig
 from .errors import ErrorCode, WatermarkError, WatermarkValueError
@@ -22,6 +23,7 @@ from .io import (
     decide_output_format,
     get_supported_extensions,
     open_image,
+    probe_image_size,
     resize_max_side,
     save_image_atomic,
     save_image_to_bytes,
@@ -101,38 +103,50 @@ def discover_inputs(
     seen_resolved: set[Path] = set()
 
     for raw in raw_inputs:
-        if glob.has_magic(raw):
-            matches = sorted(Path(m) for m in glob.glob(raw, recursive=recursive))
-            for match in matches:
-                if not match.is_file() or _is_hidden_path(match):
-                    continue
-                if match.suffix.lower() not in supported:
-                    continue
-                resolved = match.resolve()
-                if resolved in seen_resolved:
-                    continue
-                seen_resolved.add(resolved)
-                discovered.append(_DiscoveredInput(path=match, rel_path=Path(match.name)))
+        p = Path(raw)
+        try:
+            is_dir = p.is_dir()
+            is_file = False if is_dir else p.is_file()
+        except OSError as exc:
+            discovered.append(
+                _DiscoveredInput(
+                    path=p,
+                    rel_path=Path(p.name),
+                    pre_error=(
+                        ErrorCode.CANNOT_OPEN_IMAGE.value,
+                        f"Cannot access input path '{p}': {exc}",
+                    ),
+                )
+            )
             continue
 
-        p = Path(raw)
-        if p.is_dir():
+        if is_dir:
+            try:
+                raw_entries = list(p.rglob("*") if recursive else p.iterdir())
+            except OSError as exc:
+                raise WatermarkError(
+                    ErrorCode.CANNOT_OPEN_IMAGE,
+                    f"Cannot read directory '{p}': {exc}",
+                ) from exc
+
             candidates = sorted(
-                (c for c in (p.rglob("*") if recursive else p.iterdir())),
+                raw_entries,
                 key=lambda item: item.relative_to(p).as_posix(),
             )
             for c in candidates:
-                if not c.is_file() or _is_hidden_path(c, root=p):
+                try:
+                    if not c.is_file() or _is_hidden_path(c, root=p):
+                        continue
+                    if c.suffix.lower() not in supported:
+                        continue
+                    resolved = c.resolve()
+                except OSError:
                     continue
-                if c.suffix.lower() not in supported:
-                    continue
-                resolved = c.resolve()
                 if resolved in seen_resolved:
                     continue
                 seen_resolved.add(resolved)
                 discovered.append(_DiscoveredInput(path=c, rel_path=c.relative_to(p)))
-        elif p.is_file():
-            resolved = p.resolve()
+        elif is_file:
             if p.suffix.lower() not in supported:
                 discovered.append(
                     _DiscoveredInput(
@@ -145,10 +159,39 @@ def discover_inputs(
                     )
                 )
                 continue
+            try:
+                resolved = p.resolve()
+            except OSError as exc:
+                discovered.append(
+                    _DiscoveredInput(
+                        path=p,
+                        rel_path=Path(p.name),
+                        pre_error=(
+                            ErrorCode.CANNOT_OPEN_IMAGE.value,
+                            f"Cannot access input path '{p}': {exc}",
+                        ),
+                    )
+                )
+                continue
             if resolved in seen_resolved:
                 continue
             seen_resolved.add(resolved)
             discovered.append(_DiscoveredInput(path=p, rel_path=Path(p.name)))
+        elif glob.has_magic(raw):
+            matches = sorted(Path(m) for m in glob.glob(raw, recursive=recursive))
+            for match in matches:
+                try:
+                    if not match.is_file() or _is_hidden_path(match):
+                        continue
+                    if match.suffix.lower() not in supported:
+                        continue
+                    resolved = match.resolve()
+                except OSError:
+                    continue
+                if resolved in seen_resolved:
+                    continue
+                seen_resolved.add(resolved)
+                discovered.append(_DiscoveredInput(path=match, rel_path=Path(match.name)))
         else:
             discovered.append(
                 _DiscoveredInput(
@@ -164,18 +207,85 @@ def discover_inputs(
     return discovered
 
 
-def _unique_zip_name(stem: str, suffix: str, ext: str, used: set[str]) -> str:
-    candidate = f"{stem}{suffix}{ext}"
+def _plan_zip_name(
+    rel_parent: Path,
+    stem: str,
+    suffix: str,
+    ext: str,
+    used: set[str],
+) -> str:
+    """Compute a unique POSIX ZIP entry path without reserving it yet."""
+    prefix = "" if rel_parent == Path(".") else f"{rel_parent.as_posix()}/"
+    candidate = f"{prefix}{stem}{suffix}{ext}"
     if candidate not in used:
-        used.add(candidate)
         return candidate
     counter = 1
     while True:
-        numbered = f"{stem}{suffix}-{counter}{ext}"
+        numbered = f"{prefix}{stem}{suffix}-{counter}{ext}"
         if numbered not in used:
-            used.add(numbered)
             return numbered
         counter += 1
+
+
+def _predict_thumbnail_size(
+    width: int, height: int, max_side: int | None
+) -> tuple[int, int]:
+    """Match Pillow Image.thumbnail((max_side, max_side)) rounding exactly."""
+    if max_side is None or max(width, height) <= max_side:
+        return width, height
+
+    def round_aspect(number: float, key: Callable[[int], float]) -> int:
+        return max(min(math.floor(number), math.ceil(number), key=key), 1)
+
+    x = max_side
+    y = max_side
+    aspect = width / height
+    if x / y >= aspect:
+        x = round_aspect(y * aspect, key=lambda n: abs(aspect - n / y))
+    else:
+        y = round_aspect(
+            x / aspect, key=lambda n: 0 if n == 0 else abs(aspect - x / n)
+        )
+    return x, y
+
+
+def _predict_rotated_size(width: int, height: int, rotate: int) -> tuple[int, int]:
+    """Match Pillow Image.rotate(-deg, expand=True) output size without pixel buffers."""
+    deg = int(rotate) % 360
+    if deg == 0:
+        return width, height
+
+    angle = (-deg) % 360.0
+    if angle in (0.0, 180.0):
+        return width, height
+    if angle in (90.0, 270.0):
+        return height, width
+
+    center_x = width / 2.0
+    center_y = height / 2.0
+    rad = -math.radians(angle)
+    cos_a = round(math.cos(rad), 15)
+    sin_a = round(math.sin(rad), 15)
+    matrix = [cos_a, sin_a, 0.0, -sin_a, cos_a, 0.0]
+
+    def transform(x: float, y: float) -> tuple[float, float]:
+        a, b, c, d, e, f = matrix
+        return a * x + b * y + c, d * x + e * y + f
+
+    matrix[2], matrix[5] = transform(-center_x, -center_y)
+    matrix[2] += center_x
+    matrix[5] += center_y
+
+    xx: list[float] = []
+    yy: list[float] = []
+    for px, py in ((0, 0), (width, 0), (width, height), (0, height)):
+        tx, ty = transform(px, py)
+        xx.append(tx)
+        yy.append(ty)
+    return (
+        math.ceil(max(xx)) - math.floor(min(xx)),
+        math.ceil(max(yy)) - math.floor(min(yy)),
+    )
 
 
 def _probe_dimensions_dry_run(
@@ -185,46 +295,9 @@ def _probe_dimensions_dry_run(
     max_pixels: int | None,
 ) -> tuple[int, int]:
     """Validate image header and compute output dimensions without decoding pixels."""
-    if not path.is_file():
-        raise WatermarkError(ErrorCode.FILE_NOT_FOUND, f"Input image not found: {path}")
-
-    effective_limit = max_pixels if max_pixels is not None else Image.MAX_IMAGE_PIXELS
-    try:
-        with Image.open(path) as img:
-            w, h = img.size
-            if effective_limit is not None and w * h > effective_limit:
-                raise WatermarkError(
-                    ErrorCode.IMAGE_TOO_LARGE,
-                    f"Image '{path}' exceeds max pixel limit ({effective_limit}).",
-                )
-            orientation = img.getexif().get(ExifTags.Base.Orientation, 1)
-            if orientation in {5, 6, 7, 8}:
-                w, h = h, w
-    except WatermarkError:
-        raise
-    except Image.DecompressionBombError as exc:
-        raise WatermarkError(
-            ErrorCode.IMAGE_TOO_LARGE,
-            f"Image '{path}' exceeds safe pixel limit: {exc}",
-        ) from exc
-    except (UnidentifiedImageError, OSError, ValueError) as exc:
-        raise WatermarkError(
-            ErrorCode.CANNOT_OPEN_IMAGE,
-            f"Cannot open image '{path}': {exc}",
-        ) from exc
-
-    if max_side is not None and max(w, h) > max_side:
-        if w >= h:
-            h = max(1, int(round(h * (max_side / w))))
-            w = max_side
-        else:
-            w = max(1, int(round(w * (max_side / h))))
-            h = max_side
-
-    deg = int(rotate) % 360
-    if deg in {90, 270}:
-        w, h = h, w
-    return w, h
+    w, h = probe_image_size(path, max_pixels=max_pixels)
+    w, h = _predict_thumbnail_size(w, h, max_side)
+    return _predict_rotated_size(w, h, rotate)
 
 
 def process_batch(
@@ -262,19 +335,21 @@ def process_batch(
         load_font(watermark_cfg.font, 16)
     else:
         logo_p = watermark_cfg.logo
-        if logo_p is None or not logo_p.is_file():
+        if logo_p is None:
             raise WatermarkError(
                 ErrorCode.LOGO_NOT_FOUND,
                 f"Logo file not found: {logo_p}",
             )
         try:
-            with Image.open(logo_p) as opened_logo:
-                base_logo = opened_logo.convert("RGBA")
-        except (UnidentifiedImageError, OSError, ValueError) as exc:
-            raise WatermarkError(
-                ErrorCode.CANNOT_OPEN_IMAGE,
-                f"Cannot open logo '{logo_p}': {exc}",
-            ) from exc
+            loaded_logo = open_image(logo_p, max_pixels=output_cfg.max_pixels)
+            base_logo = loaded_logo.image.convert("RGBA")
+        except WatermarkError as exc:
+            if exc.code == ErrorCode.FILE_NOT_FOUND.value:
+                raise WatermarkError(
+                    ErrorCode.LOGO_NOT_FOUND,
+                    f"Logo file not found: {logo_p}",
+                ) from exc
+            raise
 
     discovered = discover_inputs(raw_inputs, recursive=recursive)
     if not discovered:
@@ -290,6 +365,23 @@ def process_batch(
             "use --output-dir or --zip for multiple images.",
         )
 
+    if output_file is not None and output_file.is_dir():
+        raise WatermarkError(
+            ErrorCode.WRITE_FAILED,
+            f"Output file path is a directory: {output_file}",
+        )
+    if output_dir is not None and output_dir.is_file():
+        raise WatermarkError(
+            ErrorCode.WRITE_FAILED,
+            f"Output directory path is a file: {output_dir}",
+        )
+
+    resolved_inputs: set[Path] = {
+        d.path.resolve() for d in discovered if d.pre_error is None
+    }
+    if watermark_cfg.mode == "logo" and watermark_cfg.logo is not None:
+        resolved_inputs.add(watermark_cfg.logo.resolve())
+
     zip_skip_all = False
     if zip_path is not None:
         if zip_path.is_dir():
@@ -297,7 +389,6 @@ def process_batch(
                 ErrorCode.WRITE_FAILED,
                 f"Output ZIP path is a directory: {zip_path}",
             )
-        resolved_inputs = {d.path.resolve() for d in discovered if d.pre_error is None}
         if zip_path.resolve() in resolved_inputs:
             raise WatermarkError(
                 ErrorCode.WOULD_OVERWRITE_INPUT,
@@ -320,6 +411,7 @@ def process_batch(
 
     prepared_logos: OrderedDict[tuple[int, int], Image.Image] = OrderedDict()
     used_zip_names: set[str] = set()
+    seen_outputs: set[Path] = set()
     batch_now = datetime.now()
 
     zip_tmp_path: Path | None = None
@@ -373,8 +465,12 @@ def process_batch(
             elif zip_path is not None:
                 ext, pillow_fmt = decide_output_format(item.path, output_cfg.format)
                 dest_path = None
-                arcname = _unique_zip_name(
-                    item.path.stem, output_cfg.suffix, ext, used_zip_names
+                arcname = _plan_zip_name(
+                    item.rel_path.parent,
+                    item.path.stem,
+                    output_cfg.suffix,
+                    ext,
+                    used_zip_names,
                 )
             elif output_dir is not None:
                 ext, pillow_fmt = decide_output_format(item.path, output_cfg.format)
@@ -390,19 +486,38 @@ def process_batch(
                 arcname = None
 
             if zip_skip_all:
+                if arcname is not None:
+                    used_zip_names.add(arcname)
                 result.skipped += 1
                 if not summary_only:
                     result.items.append(
                         ItemResult(
                             input=str(item.path),
-                            output=str(zip_path),
+                            output=arcname,
                             status="skipped",
                         )
                     )
                 continue
 
+            dest_resolved: Path | None = None
             if dest_path is not None:
-                if dest_path.resolve() == item.path.resolve():
+                try:
+                    dest_resolved = dest_path.resolve()
+                    dest_exists = dest_path.exists()
+                except OSError as exc:
+                    result.error += 1
+                    result.items.append(
+                        ItemResult(
+                            input=str(item.path),
+                            output=None,
+                            status="error",
+                            code=ErrorCode.WRITE_FAILED.value,
+                            message=f"Cannot access output path '{dest_path}': {exc}",
+                        )
+                    )
+                    continue
+
+                if dest_resolved in resolved_inputs:
                     result.error += 1
                     result.items.append(
                         ItemResult(
@@ -415,7 +530,31 @@ def process_batch(
                     )
                     continue
 
-                if dest_path.exists():
+                if dest_resolved in seen_outputs:
+                    if output_cfg.on_exists == "skip":
+                        result.skipped += 1
+                        if not summary_only:
+                            result.items.append(
+                                ItemResult(
+                                    input=str(item.path),
+                                    output=str(dest_path),
+                                    status="skipped",
+                                )
+                            )
+                        continue
+                    result.error += 1
+                    result.items.append(
+                        ItemResult(
+                            input=str(item.path),
+                            output=None,
+                            status="error",
+                            code=ErrorCode.OUTPUT_EXISTS.value,
+                            message=f"Multiple inputs map to the same output path: {dest_path}",
+                        )
+                    )
+                    continue
+
+                if dest_exists:
                     if output_cfg.on_exists == "skip":
                         result.skipped += 1
                         if not summary_only:
@@ -463,6 +602,10 @@ def process_batch(
                     )
                     continue
 
+                if dest_resolved is not None:
+                    seen_outputs.add(dest_resolved)
+                if arcname is not None:
+                    used_zip_names.add(arcname)
                 result.ok += 1
                 if not summary_only:
                     result.items.append(
@@ -523,7 +666,13 @@ def process_batch(
                         orig_exif_bytes=loaded.exif_bytes,
                         icc_profile=loaded.icc_profile,
                     )
-                    zf.writestr(arcname, encoded)
+                    try:
+                        zf.writestr(arcname, encoded)
+                    except OSError as exc:
+                        raise WatermarkError(
+                            ErrorCode.WRITE_FAILED,
+                            f"Failed to write '{arcname}' to ZIP '{zip_path}': {exc}",
+                        ) from exc
                     del encoded
                 elif dest_path is not None:
                     save_image_atomic(
@@ -537,6 +686,10 @@ def process_batch(
 
                 del watermarked, working, loaded
 
+                if dest_resolved is not None:
+                    seen_outputs.add(dest_resolved)
+                if arcname is not None:
+                    used_zip_names.add(arcname)
                 result.ok += 1
                 if not summary_only:
                     result.items.append(
@@ -561,15 +714,21 @@ def process_batch(
                 )
 
         if zf is not None and zip_path is not None and zip_tmp_path is not None:
-            zf.close()
-            zf = None
-            os.replace(zip_tmp_path, zip_path)
-            zip_tmp_path = None
-    except OSError as exc:
-        raise WatermarkError(
-            ErrorCode.WRITE_FAILED,
-            f"Failed to finalize ZIP '{zip_path}': {exc}",
-        ) from exc
+            try:
+                zf.close()
+                zf = None
+                if result.ok > 0:
+                    os.replace(zip_tmp_path, zip_path)
+                    zip_tmp_path = None
+                else:
+                    result.zip_path = None
+            except OSError as exc:
+                raise WatermarkError(
+                    ErrorCode.WRITE_FAILED,
+                    f"Failed to finalize ZIP '{zip_path}': {exc}",
+                ) from exc
+        elif zip_path is not None and dry_run and not zip_skip_all and result.ok == 0:
+            result.zip_path = None
     finally:
         if zf is not None:
             try:

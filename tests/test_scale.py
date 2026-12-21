@@ -61,7 +61,8 @@ def test_scale_50mp_photo_single_and_tiled(tmp_path):
         output_file=out_single,
     )
     assert res_single.ok == 1
-    assert Image.open(out_single).size == (8000, 6250)
+    with Image.open(out_single) as img_single:
+        assert img_single.size == (8000, 6250)
 
     out_tiled = tmp_path / "huge_tiled.jpg"
     res_tiled = process_batch(
@@ -79,4 +80,5 @@ def test_scale_50mp_photo_single_and_tiled(tmp_path):
         output_file=out_tiled,
     )
     assert res_tiled.ok == 1
-    assert Image.open(out_tiled).size == (8000, 6250)
+    with Image.open(out_tiled) as img_tiled:
+        assert img_tiled.size == (8000, 6250)

@@ -123,11 +123,11 @@ def test_usecase_a_online_store_25_mixed_products(tmp_path, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["summary"] == {"total": 26, "ok": 25, "skipped": 0, "error": 1}
 
-    rotated_out = Image.open(out_dir / "exif_rotated_wm.webp")
-    assert rotated_out.format == "WEBP"
-    assert rotated_out.size == (800, 1600)
-    assert len(rotated_out.getexif()) == 0
-    assert rotated_out.getexif().get_ifd(ExifTags.IFD.GPSInfo) == {}
+    with Image.open(out_dir / "exif_rotated_wm.webp") as rotated_out:
+        assert rotated_out.format == "WEBP"
+        assert rotated_out.size == (800, 1600)
+        assert len(rotated_out.getexif()) == 0
+        assert rotated_out.getexif().get_ifd(ExifTags.IFD.GPSInfo) == {}
 
 
 def test_usecase_b1_photographer_proofs_tiled_zip(tmp_path, capsys):
@@ -158,8 +158,7 @@ def test_usecase_b1_photographer_proofs_tiled_zip(tmp_path, capsys):
     assert payload["summary"] == {"total": 4, "ok": 4, "skipped": 0, "error": 0}
     with zipfile.ZipFile(zip_out) as zf:
         assert len(zf.namelist()) == 4
-        with zf.open("shot_0_wm.jpg") as f:
-            sample = Image.open(f)
+        with zf.open("shot_0_wm.jpg") as f, Image.open(f) as sample:
             assert max(sample.size) == 600
 
 
@@ -201,15 +200,15 @@ def test_usecase_b2_photographer_final_delivery_keeps_exif_copyright_icc_no_gps(
     assert code == 0
     capsys.readouterr()
 
-    out_img = Image.open(delivery / "portrait_wm.jpg")
-    # Orientation 6 transposed (1000, 800) -> (800, 1000), not downscaled
-    assert out_img.size == (800, 1000)
-    assert out_img.info.get("icc_profile") is not None
-    ex = out_img.getexif()
-    assert ex.get(ExifTags.Base.Make) == "Nikon"
-    assert ex.get(ExifTags.Base.Orientation) == 1
-    assert ex.get(ExifTags.Base.Copyright) == "© 2026 Ana Photo"
-    assert ex.get_ifd(ExifTags.IFD.GPSInfo) == {}
+    with Image.open(delivery / "portrait_wm.jpg") as out_img:
+        # Orientation 6 transposed (1000, 800) -> (800, 1000), not downscaled
+        assert out_img.size == (800, 1000)
+        assert out_img.info.get("icc_profile") is not None
+        ex = out_img.getexif()
+        assert ex.get(ExifTags.Base.Make) == "Nikon"
+        assert ex.get(ExifTags.Base.Orientation) == 1
+        assert ex.get(ExifTags.Base.Copyright) == "© 2026 Ana Photo"
+        assert ex.get_ifd(ExifTags.IFD.GPSInfo) == {}
     assert photo.exists()
 
 
@@ -231,7 +230,8 @@ def test_usecase_c_ai_generated_label(tmp_path, capsys):
     payload = json.loads(capsys.readouterr().out)
     out_path = Path(payload["items"][0]["output"])
     assert out_path.name == "hero_wm.png"
-    assert Image.open(out_path).mode == "RGBA"
+    with Image.open(out_path) as out_img:
+        assert out_img.mode == "RGBA"
 
 
 def test_usecase_d_document_protection_with_date_template(tmp_path, capsys):
@@ -250,6 +250,6 @@ def test_usecase_d_document_protection_with_date_template(tmp_path, capsys):
     assert code == 0
     payload = json.loads(capsys.readouterr().out)
     out_path = Path(payload["items"][0]["output"])
-    out_img = Image.open(out_path)
-    assert len(out_img.getexif()) == 0
-    assert out_img.size == (700, 450)
+    with Image.open(out_path) as out_img:
+        assert len(out_img.getexif()) == 0
+        assert out_img.size == (700, 450)

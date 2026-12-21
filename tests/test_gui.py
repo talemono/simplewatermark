@@ -14,6 +14,15 @@ def test_gui_translations_preserved():
     assert gui.translate("es", "dlg_choose_images_title") == "Elegir imágenes"
 
 
+def test_gui_translations_en_es_key_parity_and_fallback():
+    en_keys = set(gui.TRANSLATIONS["en"].keys())
+    es_keys = set(gui.TRANSLATIONS["es"].keys())
+    assert en_keys == es_keys
+    assert len(en_keys) > 0
+    assert gui.translate("fr", "app_title") == "SimpleWatermark"
+    assert gui.translate("en", "nonexistent_key_xyz") == "nonexistent_key_xyz"
+
+
 def test_gui_main_missing_pyside6_exits_2(monkeypatch, capsys):
     monkeypatch.setattr(gui, "_PYSIDE6_AVAILABLE", False)
     with pytest.raises(SystemExit) as exc:

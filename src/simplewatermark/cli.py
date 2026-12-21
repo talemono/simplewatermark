@@ -444,15 +444,97 @@ def _error_to_json(code: str, message: str) -> str:
     return json.dumps(payload, indent=2)
 
 
-def _run_preset(argv: list[str]) -> int:
+def _get_value_options(parser: argparse.ArgumentParser) -> frozenset[str]:
+    opts: set[str] = set()
+    for action in parser._actions:
+        if action.option_strings and action.nargs != 0:
+            opts.update(action.option_strings)
+    return frozenset(opts)
+
+
+def _has_json_flag(argv: list[str], value_options: frozenset[str]) -> bool:
+    """Scan argv up to '--' for --json/--json-summary-only, skipping option values."""
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--":
+            break
+        if tok in {"--json", "--json-summary-only"}:
+            return True
+        if tok in value_options:
+            i += 2
+            continue
+        i += 1
+    return False
+
+
+def _extract_preset_dispatch(raw_argv: list[str]) -> tuple[list[str], bool] | None:
+    """Detect preset subcommand invocations, supporting leading --json/--quiet flags.
+
+    Returns (preset_argv, is_show) or None if raw_argv should route to _run_watermark.
+    Preserves literal files/directories named 'preset' (e.g. 'preset --text Hi').
+    """
+    global_preset_flags = {"--json", "--quiet"}
+    preset_subcmds = {"init", "show", "-h", "--help"}
+
+    idx = 0
+    while idx < len(raw_argv) and raw_argv[idx] in global_preset_flags:
+        idx += 1
+
+    if idx >= len(raw_argv) or raw_argv[idx] != "preset":
+        return None
+
+    leading = raw_argv[:idx]
+    rest = raw_argv[idx + 1 :]
+
+    j = 0
+    while j < len(rest) and rest[j] in global_preset_flags:
+        j += 1
+
+    hoisted = leading + rest[:j]
+    sub_argv = rest[j:]
+
+    if not sub_argv:
+        return hoisted, False
+
+    if sub_argv[0] not in preset_subcmds:
+        return None
+
+    if sub_argv[0] in {"-h", "--help"}:
+        return sub_argv, False
+
+    is_show = sub_argv[0] == "show"
+    return [sub_argv[0], *hoisted, *sub_argv[1:]], is_show
+
+
+def _run_preset(argv: list[str], *, json_requested: bool = False) -> int:
     parser = _build_preset_parser()
+    if not argv or all(tok in {"--json", "--quiet"} for tok in argv):
+        if json_requested:
+            raise WatermarkValueError(
+                ErrorCode.INVALID_ARGUMENTS,
+                "Specify a preset subcommand: 'init' or 'show'.",
+            )
+        parser.print_help()
+        return 2
+
     args = parser.parse_args(argv)
     if args.preset_cmd is None:
+        if json_requested:
+            raise WatermarkValueError(
+                ErrorCode.INVALID_ARGUMENTS,
+                "Specify a preset subcommand: 'init' or 'show'.",
+            )
         parser.print_help()
         return 2
 
     if args.preset_cmd == "init":
         wm_overrides, out_overrides = _extract_overrides(args)
+        if wm_overrides.get("text") is None and wm_overrides.get("logo") is None:
+            raise WatermarkValueError(
+                ErrorCode.INVALID_ARGUMENTS,
+                "Specify --text or --logo.",
+            )
         wm_cfg, out_cfg = merge_configs(None, wm_overrides, out_overrides)
         save_preset(args.path, wm_cfg, out_cfg)
         if args.json:
@@ -517,18 +599,19 @@ def _run_watermark(argv: list[str]) -> int:
 
     if json_mode:
         print(_batch_result_to_json(result))
-    elif not args.quiet:
-        prefix = "[dry-run] " if result.dry_run else ""
-        print(
-            f"{prefix}Processed {result.total} image(s): "
-            f"{result.ok} ok, {result.skipped} skipped, {result.error} error(s)."
-        )
-        if result.ok == 1 and result.total == 1 and result.items:
-            print(f"Output: {result.items[0].output}")
-        elif result.zip_path:
-            print(f"ZIP: {result.zip_path}")
-        elif result.output_dir:
-            print(f"Output dir: {result.output_dir}")
+    else:
+        if not args.quiet:
+            prefix = "[dry-run] " if result.dry_run else ""
+            print(
+                f"{prefix}Processed {result.total} image(s): "
+                f"{result.ok} ok, {result.skipped} skipped, {result.error} error(s)."
+            )
+            if result.zip_path:
+                print(f"ZIP: {result.zip_path}")
+            elif result.ok == 1 and result.total == 1 and result.items:
+                print(f"Output: {result.items[0].output}")
+            elif result.output_dir:
+                print(f"Output dir: {result.output_dir}")
         for item in result.items:
             if item.status == "error":
                 print(
@@ -542,16 +625,20 @@ def _run_watermark(argv: list[str]) -> int:
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint returning exit code 0, 1, 2, or 3."""
     raw_argv = list(sys.argv[1:] if argv is None else argv)
-    json_requested = "--json" in raw_argv or "--json-summary-only" in raw_argv
+    value_options = _get_value_options(_build_main_parser())
+    json_requested = _has_json_flag(raw_argv, value_options)
+    preset_dispatch = _extract_preset_dispatch(raw_argv)
+    if preset_dispatch is not None and preset_dispatch[1]:
+        json_requested = True
 
     try:
-        if raw_argv and raw_argv[0] == "preset" and (
-            len(raw_argv) == 1 or raw_argv[1] in {"init", "show", "-h", "--help"}
-        ):
-            return _run_preset(raw_argv[1:])
+        if preset_dispatch is not None:
+            return _run_preset(preset_dispatch[0], json_requested=json_requested)
         return _run_watermark(raw_argv)
     except SystemExit as exc:
-        return int(exc.code) if isinstance(exc.code, int) else 0
+        if isinstance(exc.code, int):
+            return int(exc.code)
+        return 0 if exc.code is None else 1
     except WatermarkError as exc:
         if json_requested:
             print(_error_to_json(exc.code, exc.message))

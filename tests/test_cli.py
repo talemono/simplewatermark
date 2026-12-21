@@ -176,7 +176,8 @@ def test_cli_preset_init_show_and_override(tmp_path, capsys):
     run_res = json.loads(capsys.readouterr().out)
     assert run_res["summary"]["ok"] == 1
     assert out_png.is_file()
-    assert Image.open(out_png).format == "PNG"
+    with Image.open(out_png) as out_img:
+        assert out_img.format == "PNG"
 
 
 def test_cli_v01_flags_backward_compatibility(tmp_path, capsys):
@@ -205,9 +206,9 @@ def test_cli_v01_flags_backward_compatibility(tmp_path, capsys):
         == 0
     )
     capsys.readouterr()
-    text_img = Image.open(out_text)
-    assert text_img.size == (60, 100)
-    assert text_img.mode == "RGBA"
+    with Image.open(out_text) as text_img:
+        assert text_img.size == (60, 100)
+        assert text_img.mode == "RGBA"
 
     assert (
         main([
@@ -228,3 +229,175 @@ def test_cli_v01_flags_backward_compatibility(tmp_path, capsys):
     )
     capsys.readouterr()
     assert out_logo.is_file()
+
+
+def test_cli_preset_dispatch_and_json_errors(tmp_path, capsys, monkeypatch):
+    preset_file = tmp_path / "brand.json"
+
+    # Leading --json before `preset init`
+    code_init = main(["--json", "preset", "init", str(preset_file), "--text", "Brand"])
+    assert code_init == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "ok"
+
+    # Leading --json before `preset show`
+    code_show = main(["--json", "preset", "show", str(preset_file)])
+    assert code_show == 0
+    assert json.loads(capsys.readouterr().out)["watermark"]["text"] == "Brand"
+
+    # `preset show` on missing file emits JSON error even without --json
+    code_missing = main(["preset", "show", str(tmp_path / "missing.json")])
+    assert code_missing == 2
+    err_missing = json.loads(capsys.readouterr().out)
+    assert err_missing["error"]["code"] == "file_not_found"
+
+    # `preset --json` dispatches to preset and returns JSON error
+    code_no_sub = main(["preset", "--json"])
+    assert code_no_sub == 2
+    err_no_sub = json.loads(capsys.readouterr().out)
+    assert err_no_sub["error"]["code"] == "invalid_arguments"
+
+    # `preset init` without --text/--logo gives a tailored error message
+    code_no_mode = main(["preset", "init", str(tmp_path / "bad.json"), "--json"])
+    assert code_no_mode == 2
+    err_no_mode = json.loads(capsys.readouterr().out)
+    assert err_no_mode["error"]["code"] == "invalid_arguments"
+    assert err_no_mode["error"]["message"] == "Specify --text or --logo."
+
+    # `--text --json` must NOT falsely trigger JSON error mode
+    code_false_json = main([
+        str(tmp_path / "nope.jpg"),
+        "--text",
+        "--json",
+        "--opacity",
+        "999",
+    ])
+    assert code_false_json == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Error [invalid_arguments]:" in captured.err
+
+    # Positional `--json` after `--` must NOT trigger JSON error mode
+    code_after_dash = main(["--opacity", "999", "--", "--json"])
+    assert code_after_dash == 2
+    captured_dash = capsys.readouterr()
+    assert captured_dash.out == ""
+    assert "Error [invalid_arguments]:" in captured_dash.err
+
+    # Literal relative directory named "preset" still works as a watermark input
+    preset_dir = tmp_path / "preset"
+    _make_img(preset_dir / "img.jpg")
+    out_dir = tmp_path / "out_preset_dir"
+    monkeypatch.chdir(tmp_path)
+    code_lit = main([
+        "preset",
+        "--text",
+        "Hi",
+        "--output-dir",
+        str(out_dir),
+        "--json",
+    ])
+    assert code_lit == 0
+    assert json.loads(capsys.readouterr().out)["summary"]["ok"] == 1
+
+
+def test_cli_margin_pct_conflicts_and_negation_flags(tmp_path, capsys):
+    img = _make_img(tmp_path / "photo.png", size=(100, 100), mode="RGBA")
+    out_file = tmp_path / "out.png"
+
+    # Valid --margin-pct
+    code_ok = main([str(img), "--text", "Hi", "--margin-pct", "5", "-o", str(out_file), "--json"])
+    assert code_ok == 0
+    assert json.loads(capsys.readouterr().out)["summary"]["ok"] == 1
+
+    # Conflict --margin + --margin-pct
+    code_conflict = main([
+        str(img),
+        "--text",
+        "Hi",
+        "--margin",
+        "10",
+        "--margin-pct",
+        "5",
+        "--json",
+    ])
+    assert code_conflict == 2
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "invalid_arguments"
+
+    # Out-of-bounds --margin-pct
+    code_bounds = main([str(img), "--text", "Hi", "--margin-pct", "60", "--json"])
+    assert code_bounds == 2
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "invalid_arguments"
+
+    # Negation flags --no-* override preset true values
+    preset_file = tmp_path / "flags.json"
+    assert (
+        main([
+            "preset",
+            "init",
+            str(preset_file),
+            "--text",
+            "Hi",
+            "--tile",
+            "--strong-shadow",
+            "--logo-sharpen",
+            "--preserve-alpha",
+            "--metadata",
+            "keep",
+            "--keep-gps",
+        ])
+        == 0
+    )
+    capsys.readouterr()
+
+    out_neg = tmp_path / "neg.png"
+    code_neg = main([
+        str(img),
+        "--preset",
+        str(preset_file),
+        "--no-tile",
+        "--no-strong-shadow",
+        "--no-logo-sharpen",
+        "--no-preserve-alpha",
+        "--no-keep-gps",
+        "-o",
+        str(out_neg),
+        "--json",
+    ])
+    assert code_neg == 0
+    assert json.loads(capsys.readouterr().out)["summary"]["ok"] == 1
+    with Image.open(out_neg) as neg_img:
+        assert neg_img.mode == "RGB"
+
+
+def test_cli_quiet_keeps_stderr_and_single_image_zip_human_output(tmp_path, capsys):
+    broken = tmp_path / "broken.jpg"
+    broken.write_bytes(b"corrupt")
+
+    code_q = main([str(broken), "--text", "Hi", "--quiet"])
+    assert code_q == 1
+    captured_q = capsys.readouterr()
+    assert captured_q.out == ""
+    assert "Error [cannot_open_image]" in captured_q.err
+
+    # 1-image --zip in human mode displays ZIP path
+    good = _make_img(tmp_path / "single.jpg")
+    zip_out = tmp_path / "single.zip"
+    code_z = main([str(good), "--text", "Hi", "--zip", str(zip_out)])
+    assert code_z == 0
+    captured_z = capsys.readouterr()
+    assert f"ZIP: {zip_out}" in captured_z.out
+    assert "Output:" not in captured_z.out
+
+
+def test_cli_system_exit_non_int_code(monkeypatch):
+    def _boom(_argv):
+        raise SystemExit("fatal string")
+
+    monkeypatch.setattr("simplewatermark.cli._run_watermark", _boom)
+    assert main(["a.jpg"]) == 1
+
+    def _none(_argv):
+        raise SystemExit(None)
+
+    monkeypatch.setattr("simplewatermark.cli._run_watermark", _none)
+    assert main(["a.jpg"]) == 0
