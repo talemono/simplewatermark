@@ -88,7 +88,7 @@ jobs:
           font_dir = res.files("simplewatermark") / "assets" / "fonts"
           assert (font_dir / "DejaVuSans.ttf").is_file(), "DejaVuSans.ttf missing from wheel"
           assert (font_dir / "LICENSE").is_file(), "Bundled font LICENSE missing from wheel"
-          loaded = load_font(24)
+          loaded = load_font(None, 24)
           assert isinstance(loaded, ImageFont.FreeTypeFont), f"Expected FreeTypeFont, got {type(loaded)}"
 
           gui_proc = subprocess.run(
