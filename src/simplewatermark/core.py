@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PIL import Image, UnidentifiedImageError
+from PIL import Image
 
 from .config import luminance as _luminance
 from .config import parse_color as _parse_color
 from .errors import ErrorCode, WatermarkError
+from .io import open_image
 from .render import (
     build_text_overlay,
     calculate_position,
@@ -54,7 +55,7 @@ def add_text_watermark(
 
 def add_logo_watermark(
     image: Image.Image,
-    logo_path: Path,
+    logo_path: Path | str,
     position: str = "bottom-right",
     opacity: int = 150,
     margin: int = 20,
@@ -63,20 +64,21 @@ def add_logo_watermark(
     sharpen: bool = False,
 ) -> Image.Image:
     """Apply a logo watermark from a file path (v0.1 compatible API)."""
-    logo_p = Path(logo_path)
-    if not logo_p.is_file():
+    if logo_path is None or not str(logo_path).strip():
         raise WatermarkError(
             ErrorCode.LOGO_NOT_FOUND,
-            f"Logo file not found: {logo_p}",
+            f"Logo file not found: {logo_path}",
         )
+    logo_p = Path(logo_path)
     try:
-        with Image.open(logo_p) as opened:
-            base_logo = opened.convert("RGBA")
-    except (UnidentifiedImageError, OSError) as exc:
-        raise WatermarkError(
-            ErrorCode.CANNOT_OPEN_IMAGE,
-            f"Cannot open logo '{logo_p}': {exc}",
-        ) from exc
+        base_logo = open_image(logo_p).image.convert("RGBA")
+    except WatermarkError as exc:
+        if exc.code == ErrorCode.FILE_NOT_FOUND.value:
+            raise WatermarkError(
+                ErrorCode.LOGO_NOT_FOUND,
+                f"Logo file not found: {logo_p}",
+            ) from exc
+        raise
 
     prepared_logo = prepare_logo_for_image(
         logo=base_logo,

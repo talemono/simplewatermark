@@ -2,17 +2,35 @@
 
 from __future__ import annotations
 
-import string
+import math
 from datetime import datetime
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter, UnidentifiedImageError
+from PIL import Image, ImageDraw, ImageFilter
 
-from .config import WatermarkConfig, luminance, parse_color
+from .config import (
+    ALLOWED_TEMPLATE_VARS,
+    WatermarkConfig,
+    _parse_template_segments,
+    luminance,
+    parse_color,
+    validate_template,
+)
 from .errors import ErrorCode, WatermarkError, WatermarkValueError
 from .fonts import load_font
+from .io import open_image
 
-ALLOWED_TEMPLATE_VARS = frozenset({"date", "datetime", "filename", "index"})
+__all__ = [
+    "ALLOWED_TEMPLATE_VARS",
+    "apply_watermark",
+    "build_text_overlay",
+    "calculate_position",
+    "expand_template",
+    "place_single",
+    "place_tiled",
+    "prepare_logo_for_image",
+    "validate_template",
+]
 
 
 def expand_template(
@@ -24,34 +42,13 @@ def expand_template(
     now: datetime | None = None,
 ) -> str:
     """Validate and expand supported placeholders in watermark text."""
-    formatter = string.Formatter()
-    try:
-        parsed = list(formatter.parse(text))
-    except ValueError as exc:
+    parsed = _parse_template_segments(text)
+
+    if not isinstance(date_format, str) or not date_format:
         raise WatermarkValueError(
             ErrorCode.INVALID_TEMPLATE,
-            f"Malformed template placeholder in text: {exc}",
-        ) from exc
-
-    for _, field_name, _, _ in parsed:
-        if field_name is None:
-            continue
-        if field_name == "":
-            raise WatermarkValueError(
-                ErrorCode.INVALID_TEMPLATE,
-                "Positional template placeholders '{}' are not supported.",
-            )
-        if "." in field_name or "[" in field_name:
-            raise WatermarkValueError(
-                ErrorCode.INVALID_TEMPLATE,
-                f"Attribute or index access is not allowed in placeholder: {field_name!r}",
-            )
-        if field_name not in ALLOWED_TEMPLATE_VARS:
-            allowed = ", ".join(sorted(ALLOWED_TEMPLATE_VARS))
-            raise WatermarkValueError(
-                ErrorCode.INVALID_TEMPLATE,
-                f"Unknown template placeholder '{{{field_name}}}'. Allowed: {allowed}.",
-            )
+            "Date format must be a non-empty string.",
+        )
 
     ts = now or datetime.now()
     try:
@@ -62,19 +59,25 @@ def expand_template(
             f"Invalid date format '{date_format}': {exc}",
         ) from exc
 
-    values = {
+    values: dict[str, object] = {
         "date": date_str,
         "datetime": ts.strftime("%Y-%m-%d %H:%M"),
         "filename": filename,
         "index": index,
     }
-    try:
-        return text.format_map(values)
-    except (ValueError, KeyError) as exc:
-        raise WatermarkValueError(
-            ErrorCode.INVALID_TEMPLATE,
-            f"Failed to format template text: {exc}",
-        ) from exc
+    parts: list[str] = []
+    for literal_text, field_name, format_spec, _ in parsed:
+        if literal_text:
+            parts.append(literal_text)
+        if field_name is not None:
+            try:
+                parts.append(format(values[field_name], format_spec or ""))
+            except ValueError as exc:
+                raise WatermarkValueError(
+                    ErrorCode.INVALID_TEMPLATE,
+                    f"Failed to format template text: {exc}",
+                ) from exc
+    return "".join(parts)
 
 
 def calculate_position(
@@ -206,10 +209,11 @@ def place_single(
 ) -> Image.Image:
     """Composite a single overlay onto the base image."""
     result = base.copy() if base.mode == "RGBA" else base.convert("RGBA")
+    overlay_rgba = overlay if overlay.mode == "RGBA" else overlay.convert("RGBA")
     x, y = calculate_position(
-        result.size, overlay.size, position=position, margin=margin
+        result.size, overlay_rgba.size, position=position, margin=margin
     )
-    result.alpha_composite(overlay, dest=(x, y))
+    result.alpha_composite(overlay_rgba, dest=(x, y))
     return result
 
 
@@ -220,17 +224,23 @@ def place_tiled(
     spacing: float = 1.0,
 ) -> Image.Image:
     """Composite an overlay across the image in a rotated staggered brick grid."""
-    if spacing <= 0:
+    if (
+        isinstance(spacing, bool)
+        or not isinstance(spacing, (int, float))
+        or not math.isfinite(spacing)
+        or spacing < 0.1
+    ):
         raise WatermarkValueError(
             ErrorCode.INVALID_ARGUMENTS,
-            "tile_spacing must be greater than 0.",
+            "tile_spacing must be a finite number >= 0.1.",
         )
 
+    overlay_rgba = overlay if overlay.mode == "RGBA" else overlay.convert("RGBA")
     rot_deg = angle % 360
     rotated = (
-        overlay.rotate(rot_deg, resample=Image.Resampling.BICUBIC, expand=True)
+        overlay_rgba.rotate(rot_deg, resample=Image.Resampling.BICUBIC, expand=True)
         if rot_deg != 0
-        else overlay
+        else overlay_rgba
     )
 
     result = base.copy() if base.mode == "RGBA" else base.convert("RGBA")
@@ -239,10 +249,10 @@ def place_tiled(
     step_x = max(1, int(round(rw * spacing)))
     step_y = max(1, int(round(rh * spacing)))
 
-    y = -rh // 2
+    y = -rh
     row = 0
     while y < base_h:
-        x = -rw // 2 - (step_x // 2 if row % 2 == 1 else 0)
+        x = -rw - (step_x // 2 if row % 2 == 1 else 0)
         while x < base_w:
             if x + rw > 0 and y + rh > 0:
                 dst_x = max(0, x)
@@ -273,7 +283,13 @@ def apply_watermark(
 ) -> Image.Image:
     """Apply configured rotation and text/logo watermark (single or tiled)."""
     deg = int(config.rotate) % 360
-    working = image.rotate(-deg, expand=True) if deg else image
+    if deg == 0:
+        working = image
+    elif deg % 90 == 0:
+        working = image.rotate(-deg, expand=True)
+    else:
+        src_rgba = image if image.mode == "RGBA" else image.convert("RGBA")
+        working = src_rgba.rotate(-deg, resample=Image.Resampling.BICUBIC, expand=True)
 
     if config.mode == "text":
         expanded_text = expand_template(
@@ -299,19 +315,21 @@ def apply_watermark(
         else:
             logo_img = base_logo
             if logo_img is None:
-                if config.logo is None or not config.logo.is_file():
+                if config.logo is None or not str(config.logo).strip():
                     raise WatermarkError(
                         ErrorCode.LOGO_NOT_FOUND,
                         f"Logo file not found: {config.logo}",
                     )
+                logo_path = Path(config.logo)
                 try:
-                    with Image.open(config.logo) as opened:
-                        logo_img = opened.convert("RGBA")
-                except (UnidentifiedImageError, OSError) as exc:
-                    raise WatermarkError(
-                        ErrorCode.CANNOT_OPEN_IMAGE,
-                        f"Cannot open logo '{config.logo}': {exc}",
-                    ) from exc
+                    logo_img = open_image(logo_path).image.convert("RGBA")
+                except WatermarkError as exc:
+                    if exc.code == ErrorCode.FILE_NOT_FOUND.value:
+                        raise WatermarkError(
+                            ErrorCode.LOGO_NOT_FOUND,
+                            f"Logo file not found: {logo_path}",
+                        ) from exc
+                    raise
 
             overlay = prepare_logo_for_image(
                 logo=logo_img,

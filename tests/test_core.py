@@ -120,6 +120,7 @@ def test_add_text_watermark_returns_image(sample_image):
     assert isinstance(result, Image.Image)
     assert result.size == sample_image.size
     assert result.mode == "RGBA"
+    assert result.tobytes() != sample_image.convert("RGBA").tobytes()
 
 
 # --- add_logo_watermark / add_logo_watermark_prepared ---
@@ -131,9 +132,25 @@ def test_add_logo_watermark_returns_image(sample_image, logo_path):
     assert result.size == sample_image.size
     assert result.mode == "RGBA"
 
+    dark = Image.new("RGB", (200, 100), "black")
+    dark_result = add_logo_watermark(dark, logo_path)
+    assert dark_result.tobytes() != dark.convert("RGBA").tobytes()
+
+
+def test_add_logo_watermark_missing_and_bomb(sample_image, logo_path, tmp_path, monkeypatch):
+    with pytest.raises(WatermarkError) as exc_missing:
+        add_logo_watermark(sample_image, tmp_path / "no_logo.png")
+    assert exc_missing.value.code == ErrorCode.LOGO_NOT_FOUND.value
+
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)
+    with pytest.raises(WatermarkError) as exc_bomb:
+        add_logo_watermark(sample_image, logo_path)
+    assert exc_bomb.value.code == ErrorCode.IMAGE_TOO_LARGE.value
+
 
 def test_add_logo_watermark_prepared_returns_image(sample_image, logo_path):
-    logo = Image.open(logo_path).convert("RGBA")
+    with Image.open(logo_path) as opened:
+        logo = opened.convert("RGBA")
     prepared = prepare_logo_for_image(
         logo=logo,
         image_size=sample_image.size,
@@ -152,7 +169,8 @@ def test_add_logo_watermark_prepared_returns_image(sample_image, logo_path):
 
 
 def test_prepare_logo_for_image_scale_width(logo_path):
-    logo = Image.open(logo_path).convert("RGBA")
+    with Image.open(logo_path) as opened:
+        logo = opened.convert("RGBA")
     # 200 * 0.25 = 50 width
     result = prepare_logo_for_image(
         logo=logo,
@@ -167,7 +185,8 @@ def test_prepare_logo_for_image_scale_width(logo_path):
 
 
 def test_prepare_logo_for_image_scale_longest(logo_path):
-    logo = Image.open(logo_path).convert("RGBA")
+    with Image.open(logo_path) as opened:
+        logo = opened.convert("RGBA")
     # max(200,100)=200, 200*0.25=50
     result = prepare_logo_for_image(
         logo=logo,

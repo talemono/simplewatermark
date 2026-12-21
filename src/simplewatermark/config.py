@@ -5,7 +5,10 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
+import string
 from dataclasses import asdict, dataclass, fields
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -20,6 +23,10 @@ VALID_METADATA_MODES = frozenset({"strip", "keep"})
 VALID_ON_EXISTS = frozenset({"error", "skip", "overwrite"})
 PRESET_VERSION = 1
 
+ALLOWED_TEMPLATE_VARS = frozenset({"date", "datetime", "filename", "index"})
+_MAX_FORMAT_SPEC_LEN = 32
+_MAX_FORMAT_SPEC_NUM = 1000
+
 
 def _is_real_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
@@ -27,6 +34,108 @@ def _is_real_int(value: Any) -> bool:
 
 def _is_real_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _parse_template_segments(
+    text: str,
+) -> list[tuple[str, str | None, str | None, str | None]]:
+    """Parse and structurally validate template placeholders and format specs."""
+    if not isinstance(text, str):
+        raise WatermarkValueError(
+            ErrorCode.INVALID_TEMPLATE,
+            "Template text must be a string.",
+        )
+
+    formatter = string.Formatter()
+    try:
+        parsed = list(formatter.parse(text))
+    except ValueError as exc:
+        raise WatermarkValueError(
+            ErrorCode.INVALID_TEMPLATE,
+            f"Malformed template placeholder in text: {exc}",
+        ) from exc
+
+    for _, field_name, format_spec, conversion in parsed:
+        if field_name is None:
+            continue
+        if field_name == "":
+            raise WatermarkValueError(
+                ErrorCode.INVALID_TEMPLATE,
+                "Positional template placeholders '{}' are not supported.",
+            )
+        if "." in field_name or "[" in field_name:
+            raise WatermarkValueError(
+                ErrorCode.INVALID_TEMPLATE,
+                f"Attribute or index access is not allowed in placeholder: {field_name!r}",
+            )
+        if field_name not in ALLOWED_TEMPLATE_VARS:
+            allowed = ", ".join(sorted(ALLOWED_TEMPLATE_VARS))
+            raise WatermarkValueError(
+                ErrorCode.INVALID_TEMPLATE,
+                f"Unknown template placeholder '{{{field_name}}}'. Allowed: {allowed}.",
+            )
+        if conversion is not None:
+            raise WatermarkValueError(
+                ErrorCode.INVALID_TEMPLATE,
+                f"Template conversions (!{conversion}) are not allowed.",
+            )
+        spec = format_spec or ""
+        if "{" in spec or "}" in spec:
+            raise WatermarkValueError(
+                ErrorCode.INVALID_TEMPLATE,
+                "Nested placeholders in format specifications are not allowed.",
+            )
+        if len(spec) > _MAX_FORMAT_SPEC_LEN:
+            raise WatermarkValueError(
+                ErrorCode.INVALID_TEMPLATE,
+                f"Template format specification exceeds maximum length ({_MAX_FORMAT_SPEC_LEN}).",
+            )
+        for digits in re.findall(r"\d+", spec):
+            if int(digits) > _MAX_FORMAT_SPEC_NUM:
+                raise WatermarkValueError(
+                    ErrorCode.INVALID_TEMPLATE,
+                    (
+                        "Template format width/precision exceeds maximum allowed "
+                        f"({_MAX_FORMAT_SPEC_NUM})."
+                    ),
+                )
+
+    return parsed
+
+
+def validate_template(text: str, date_format: str = "%Y-%m-%d") -> None:
+    """Validate watermark template placeholders, format specs, and date format."""
+    parsed = _parse_template_segments(text)
+
+    if not isinstance(date_format, str) or not date_format:
+        raise WatermarkValueError(
+            ErrorCode.INVALID_TEMPLATE,
+            "Date format must be a non-empty string.",
+        )
+    try:
+        sample_date = datetime(2026, 1, 1, 0, 0).strftime(date_format)
+    except ValueError as exc:
+        raise WatermarkValueError(
+            ErrorCode.INVALID_TEMPLATE,
+            f"Invalid date format '{date_format}': {exc}",
+        ) from exc
+
+    sample_values: dict[str, Any] = {
+        "date": sample_date,
+        "datetime": "2026-01-01 00:00",
+        "filename": "sample.jpg",
+        "index": 1,
+    }
+    for _, field_name, format_spec, _ in parsed:
+        if field_name is None:
+            continue
+        try:
+            format(sample_values[field_name], format_spec or "")
+        except ValueError as exc:
+            raise WatermarkValueError(
+                ErrorCode.INVALID_TEMPLATE,
+                f"Failed to format template text: {exc}",
+            ) from exc
 
 
 def parse_color(color: str) -> tuple[int, int, int]:
@@ -43,20 +152,14 @@ def parse_color(color: str) -> tuple[int, int, int]:
 
     if c.startswith("#"):
         hex_part = c[1:]
-        if len(hex_part) != 6:
+        if len(hex_part) != 6 or not all(ch in string.hexdigits for ch in hex_part):
             raise WatermarkValueError(
                 ErrorCode.INVALID_COLOR,
                 "Invalid hex color (expected #RRGGBB).",
             )
-        try:
-            r = int(hex_part[0:2], 16)
-            g = int(hex_part[2:4], 16)
-            b = int(hex_part[4:6], 16)
-        except ValueError as exc:
-            raise WatermarkValueError(
-                ErrorCode.INVALID_COLOR,
-                "Invalid hex color (expected #RRGGBB).",
-            ) from exc
+        r = int(hex_part[0:2], 16)
+        g = int(hex_part[2:4], 16)
+        b = int(hex_part[4:6], 16)
         return r, g, b
 
     parts = [p.strip() for p in c.split(",")]
@@ -115,12 +218,46 @@ class WatermarkConfig:
     tile_spacing: float = 1.0
     rotate: int = 0
 
+    def __post_init__(self) -> None:
+        if isinstance(self.logo, str) and self.logo.strip():
+            self.logo = Path(self.logo)
+        if isinstance(self.font, str) and self.font.strip():
+            self.font = Path(self.font)
+
     def validate(self) -> None:
         if self.mode not in {"text", "logo"}:
             raise WatermarkValueError(
                 ErrorCode.INVALID_ARGUMENTS,
                 f"Invalid watermark mode: {self.mode!r}. Expected 'text' or 'logo'.",
             )
+        if self.logo is not None:
+            if isinstance(self.logo, str):
+                if self.logo.strip():
+                    self.logo = Path(self.logo)
+                else:
+                    raise WatermarkValueError(
+                        ErrorCode.INVALID_ARGUMENTS,
+                        "Logo watermark requires a non-empty 'logo' path.",
+                    )
+            elif not isinstance(self.logo, Path):
+                raise WatermarkValueError(
+                    ErrorCode.INVALID_ARGUMENTS,
+                    "logo must be a Path or string.",
+                )
+        if self.font is not None:
+            if isinstance(self.font, str):
+                if self.font.strip():
+                    self.font = Path(self.font)
+                else:
+                    raise WatermarkValueError(
+                        ErrorCode.INVALID_ARGUMENTS,
+                        "font must be a non-empty Path or string.",
+                    )
+            elif not isinstance(self.font, Path):
+                raise WatermarkValueError(
+                    ErrorCode.INVALID_ARGUMENTS,
+                    "font must be a Path or string.",
+                )
         if self.mode == "text":
             if not isinstance(self.text, str) or not self.text.strip():
                 raise WatermarkValueError(
@@ -195,11 +332,11 @@ class WatermarkConfig:
         if (
             not _is_real_number(self.tile_spacing)
             or not math.isfinite(self.tile_spacing)
-            or self.tile_spacing <= 0
+            or self.tile_spacing < 0.1
         ):
             raise WatermarkValueError(
                 ErrorCode.INVALID_ARGUMENTS,
-                "tile_spacing must be greater than 0.",
+                "tile_spacing must be a finite number >= 0.1.",
             )
         if not _is_real_int(self.rotate):
             raise WatermarkValueError(
@@ -226,6 +363,8 @@ class WatermarkConfig:
                 ErrorCode.INVALID_ARGUMENTS,
                 "date_format must be a non-empty string.",
             )
+        if self.mode == "text" and self.text is not None:
+            validate_template(self.text, self.date_format)
         parse_color(self.color)
 
 
@@ -295,6 +434,11 @@ class OutputConfig:
             raise WatermarkValueError(
                 ErrorCode.INVALID_ARGUMENTS,
                 "suffix must be a string.",
+            )
+        if any(bad in self.suffix for bad in ("/", "\\", "\x00", "..")):
+            raise WatermarkValueError(
+                ErrorCode.INVALID_ARGUMENTS,
+                "suffix must not contain path separators ('/', '\\'), null bytes, or '..'.",
             )
         if self.on_exists not in VALID_ON_EXISTS:
             raise WatermarkValueError(
@@ -398,8 +542,9 @@ def _coerce_section(
     return coerced
 
 
-def load_preset(path: Path) -> Preset:
+def load_preset(path: Path | str) -> Preset:
     """Load and validate a versioned JSON preset file."""
+    path = Path(path)
     if not path.is_file():
         raise WatermarkError(
             ErrorCode.FILE_NOT_FOUND,
@@ -515,8 +660,11 @@ def _serialize_dataclass(obj: Any, base_dir: Path) -> dict[str, Any]:
     return out
 
 
-def save_preset(path: Path, watermark: WatermarkConfig, output: OutputConfig) -> None:
+def save_preset(
+    path: Path | str, watermark: WatermarkConfig, output: OutputConfig
+) -> None:
     """Validate and write watermark/output configuration to a JSON preset file."""
+    path = Path(path)
     watermark.validate()
     output.validate()
 

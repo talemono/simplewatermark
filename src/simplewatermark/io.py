@@ -5,6 +5,8 @@ from __future__ import annotations
 import io
 import os
 import tempfile
+import threading
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -26,12 +28,65 @@ BASE_SUPPORTED_EXTENSIONS: frozenset[str] = frozenset(
     {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
 )
 
+# TIFF structural raster tags that must not be copied into re-encoded EXIF IFD0.
+_TIFF_STRUCTURAL_TAGS: frozenset[int] = frozenset(
+    {
+        254,
+        255,
+        256,
+        257,
+        258,
+        259,
+        262,
+        266,
+        273,
+        277,
+        278,
+        279,
+        284,
+        317,
+        320,
+        322,
+        323,
+        324,
+        325,
+        330,
+        338,
+        339,
+        347,
+        512,
+        513,
+        514,
+        530,
+    }
+)
+
+_MAX_PIXELS_LOCK = threading.Lock()
+_UMASK_LOCK = threading.Lock()
+
 
 def get_supported_extensions() -> frozenset[str]:
     """Return supported lowercase image file extensions."""
     if _HEIC_AVAILABLE:
         return BASE_SUPPORTED_EXTENSIONS | {".heic", ".heif"}
     return BASE_SUPPORTED_EXTENSIONS
+
+
+def _is_rgb_icc_profile(icc_profile: Any) -> bool:
+    """Return True only when icc_profile is a bytes ICC profile in RGB color space."""
+    return (
+        isinstance(icc_profile, bytes)
+        and len(icc_profile) >= 20
+        and icc_profile[16:20] == b"RGB "
+    )
+
+
+def _default_file_mode() -> int:
+    """Compute standard file permissions respecting the current process umask."""
+    with _UMASK_LOCK:
+        current_umask = os.umask(0o077)
+        os.umask(current_umask)
+    return 0o666 & ~current_umask
 
 
 @dataclass
@@ -44,57 +99,119 @@ class LoadedImage:
     source_format: str | None
 
 
-def open_image(path: Path, max_pixels: int | None = None) -> LoadedImage:
-    """Open an image, apply EXIF orientation, and capture EXIF/ICC metadata."""
+def probe_image_size(path: Path, max_pixels: int | None = None) -> tuple[int, int]:
+    """Read EXIF-oriented (width, height) and enforce pixel limits without decoding pixels."""
+    path = Path(path)
     if not path.is_file():
         raise WatermarkError(
             ErrorCode.FILE_NOT_FOUND,
             f"Input image not found: {path}",
         )
 
-    prev_limit = Image.MAX_IMAGE_PIXELS
-    effective_limit = max_pixels if max_pixels is not None else prev_limit
-    if max_pixels is not None:
-        Image.MAX_IMAGE_PIXELS = max_pixels
+    with _MAX_PIXELS_LOCK:
+        prev_limit = Image.MAX_IMAGE_PIXELS
+        effective_limit = max_pixels if max_pixels is not None else prev_limit
+        if max_pixels is not None:
+            Image.MAX_IMAGE_PIXELS = max_pixels
 
-    try:
-        with Image.open(path) as img:
-            if effective_limit is not None and img.width * img.height > effective_limit:
-                raise WatermarkError(
-                    ErrorCode.IMAGE_TOO_LARGE,
-                    f"Image '{path}' exceeds max pixel limit ({effective_limit}).",
-                )
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+                with Image.open(path) as img:
+                    w, h = img.size
+                    if effective_limit is not None and w * h > effective_limit:
+                        raise WatermarkError(
+                            ErrorCode.IMAGE_TOO_LARGE,
+                            f"Image '{path}' exceeds max pixel limit ({effective_limit}).",
+                        )
+                    # Pillow >= 13 TiffImageFile already applies EXIF orientation to img.size
+                    # (and stores un-oriented dimensions in _tile_size).
+                    if not hasattr(img, "_tile_size"):
+                        try:
+                            orientation = img.getexif().get(ExifTags.Base.Orientation, 1)
+                        except Exception:  # noqa: BLE001
+                            orientation = 1
+                        if orientation in {5, 6, 7, 8}:
+                            w, h = h, w
+                    return w, h
+        except Image.DecompressionBombError as exc:
+            raise WatermarkError(
+                ErrorCode.IMAGE_TOO_LARGE,
+                f"Image '{path}' exceeds safe pixel limit: {exc}",
+            ) from exc
+        except WatermarkError:
+            raise
+        except (UnidentifiedImageError, OSError, ValueError) as exc:
+            raise WatermarkError(
+                ErrorCode.CANNOT_OPEN_IMAGE,
+                f"Cannot open image '{path}': {exc}",
+            ) from exc
+        finally:
+            Image.MAX_IMAGE_PIXELS = prev_limit
 
-            icc_profile = img.info.get("icc_profile")
-            if icc_profile is not None and not isinstance(icc_profile, bytes):
-                icc_profile = None
-            source_format = img.format
 
-            raw_exif = img.getexif()
-            exif_bytes = raw_exif.tobytes() if len(raw_exif) > 0 else None
-
-            transposed = ImageOps.exif_transpose(img)
-            copied = transposed.copy()
-            return LoadedImage(
-                image=copied,
-                exif_bytes=exif_bytes,
-                icc_profile=icc_profile,
-                source_format=source_format,
-            )
-    except Image.DecompressionBombError as exc:
+def open_image(path: Path, max_pixels: int | None = None) -> LoadedImage:
+    """Open an image, apply EXIF orientation, and capture EXIF/ICC metadata."""
+    path = Path(path)
+    if not path.is_file():
         raise WatermarkError(
-            ErrorCode.IMAGE_TOO_LARGE,
-            f"Image '{path}' exceeds safe pixel limit: {exc}",
-        ) from exc
-    except WatermarkError:
-        raise
-    except (UnidentifiedImageError, OSError, ValueError) as exc:
-        raise WatermarkError(
-            ErrorCode.CANNOT_OPEN_IMAGE,
-            f"Cannot open image '{path}': {exc}",
-        ) from exc
-    finally:
-        Image.MAX_IMAGE_PIXELS = prev_limit
+            ErrorCode.FILE_NOT_FOUND,
+            f"Input image not found: {path}",
+        )
+
+    with _MAX_PIXELS_LOCK:
+        prev_limit = Image.MAX_IMAGE_PIXELS
+        effective_limit = max_pixels if max_pixels is not None else prev_limit
+        if max_pixels is not None:
+            Image.MAX_IMAGE_PIXELS = max_pixels
+
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+                with Image.open(path) as img:
+                    if effective_limit is not None and img.width * img.height > effective_limit:
+                        raise WatermarkError(
+                            ErrorCode.IMAGE_TOO_LARGE,
+                            f"Image '{path}' exceeds max pixel limit ({effective_limit}).",
+                        )
+
+                    raw_icc = img.info.get("icc_profile")
+                    icc_profile = raw_icc if _is_rgb_icc_profile(raw_icc) else None
+                    source_format = img.format
+
+                    try:
+                        raw_exif = img.getexif()
+                        exif_bytes = raw_exif.tobytes() if len(raw_exif) > 0 else None
+                    except Exception:  # noqa: BLE001
+                        exif_bytes = None
+
+                    try:
+                        transposed = ImageOps.exif_transpose(img)
+                    except Exception:  # noqa: BLE001
+                        transposed = img
+                        exif_bytes = None
+
+                    result_img = transposed.copy() if transposed is img else transposed
+                    return LoadedImage(
+                        image=result_img,
+                        exif_bytes=exif_bytes,
+                        icc_profile=icc_profile,
+                        source_format=source_format,
+                    )
+        except Image.DecompressionBombError as exc:
+            raise WatermarkError(
+                ErrorCode.IMAGE_TOO_LARGE,
+                f"Image '{path}' exceeds safe pixel limit: {exc}",
+            ) from exc
+        except WatermarkError:
+            raise
+        except (UnidentifiedImageError, OSError, ValueError) as exc:
+            raise WatermarkError(
+                ErrorCode.CANNOT_OPEN_IMAGE,
+                f"Cannot open image '{path}': {exc}",
+            ) from exc
+        finally:
+            Image.MAX_IMAGE_PIXELS = prev_limit
 
 
 def resize_max_side(image: Image.Image, max_side: int | None) -> Image.Image:
@@ -155,14 +272,18 @@ def build_exif_bytes(
     if metadata == "keep" and orig_exif_bytes:
         try:
             exif.load(orig_exif_bytes)
+            for tag in _TIFF_STRUCTURAL_TAGS:
+                if tag in exif:
+                    del exif[tag]
             if not keep_gps:
                 if ExifTags.IFD.GPSInfo in exif:
                     del exif[ExifTags.IFD.GPSInfo]
                 if hasattr(exif, "_ifds") and ExifTags.IFD.GPSInfo in exif._ifds:
                     del exif._ifds[ExifTags.IFD.GPSInfo]
-            # Image was already rotated according to EXIF during open.
-            exif[ExifTags.Base.Orientation] = 1
-            has_data = len(exif) > 0
+            if len(exif) > 0:
+                # Image was already rotated according to EXIF during open.
+                exif[ExifTags.Base.Orientation] = 1
+                has_data = True
         except Exception:  # noqa: BLE001
             exif = Image.Exif()
             has_data = False
@@ -186,15 +307,33 @@ def prepare_for_save(
 ) -> Image.Image:
     """Convert image mode appropriately for the target output format."""
     supports_alpha = pillow_format in {"PNG", "WEBP", "TIFF"}
+    has_alpha = image.mode in {"RGBA", "LA", "PA", "RGBa"} or "transparency" in image.info
+
     if supports_alpha and preserve_alpha:
+        if has_alpha:
+            if image.mode in {"PA", "RGBa"}:
+                return image.convert("RGBA")
+            if pillow_format == "WEBP" and image.mode not in {"RGB", "RGBA"}:
+                return image.convert("RGBA")
+            if pillow_format == "TIFF" and image.mode == "P":
+                return image.convert("RGBA")
+            return image
+        if pillow_format == "WEBP" and image.mode != "RGB":
+            return image.convert("RGB")
+        if pillow_format == "PNG" and image.mode not in {"1", "L", "P", "RGB", "I;16"}:
+            return image.convert("RGB")
         return image
 
-    if image.mode == "RGBA":
+    if has_alpha:
+        rgba = image if image.mode == "RGBA" else image.convert("RGBA")
         bg_rgb = parse_color(background)
-        flattened = Image.new("RGB", image.size, bg_rgb)
-        flattened.paste(image, mask=image.split()[3])
+        flattened = Image.new("RGB", rgba.size, bg_rgb)
+        flattened.paste(rgba, mask=rgba.split()[3])
         return flattened
-    if image.mode != "RGB" and pillow_format == "JPEG":
+
+    if pillow_format in {"JPEG", "BMP", "WEBP"} and image.mode != "RGB":
+        return image.convert("RGB")
+    if pillow_format == "PNG" and image.mode not in {"1", "L", "P", "RGB", "I;16"}:
         return image.convert("RGB")
     return image
 
@@ -215,7 +354,7 @@ def _build_save_kwargs(
         kwargs["quality"] = output_cfg.quality
 
     if pillow_format in {"JPEG", "PNG", "WEBP", "TIFF"}:
-        if icc_profile:
+        if _is_rgb_icc_profile(icc_profile):
             kwargs["icc_profile"] = icc_profile
         exif_bytes = build_exif_bytes(
             orig_exif_bytes=orig_exif_bytes,
@@ -249,7 +388,7 @@ def save_image_to_bytes(
     buf = io.BytesIO()
     try:
         prepared.save(buf, format=pillow_format, **kwargs)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         raise WatermarkError(
             ErrorCode.WRITE_FAILED,
             f"Failed to encode image as {pillow_format}: {exc}",
@@ -288,9 +427,13 @@ def save_image_atomic(
         ) as tmp:
             tmp_path = Path(tmp.name)
             prepared.save(tmp, format=pillow_format, **kwargs)
+        try:
+            os.chmod(tmp_path, _default_file_mode())
+        except OSError:
+            pass
         os.replace(tmp_path, output_path)
         tmp_path = None
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         raise WatermarkError(
             ErrorCode.WRITE_FAILED,
             f"Failed to write image '{output_path}': {exc}",
