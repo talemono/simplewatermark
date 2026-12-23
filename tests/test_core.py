@@ -1,4 +1,4 @@
-"""Tests for simplewatermark.core (watermark logic, no GUI)."""
+"""Tests for simplewatermark.core (backward-compatible v0.1 API, no GUI)."""
 
 import pytest
 from PIL import Image
@@ -12,7 +12,7 @@ from simplewatermark.core import (
     calculate_position,
     prepare_logo_for_image,
 )
-
+from simplewatermark.errors import ErrorCode, WatermarkError
 
 # --- _parse_color ---
 
@@ -34,29 +34,34 @@ def test_parse_color_rgb_format():
 
 
 def test_parse_color_empty_raises():
-    with pytest.raises(ValueError, match="vacío"):
+    with pytest.raises(WatermarkError) as exc:
         _parse_color("")
+    assert isinstance(exc.value, ValueError)
+    assert exc.value.code == ErrorCode.INVALID_COLOR.value
 
 
 def test_parse_color_hex_invalid_length_raises():
-    with pytest.raises(ValueError, match="hex inválido"):
-        _parse_color("#FFF")
-    with pytest.raises(ValueError, match="hex inválido"):
-        _parse_color("#FFFFFFFF")
+    for bad in ("#FFF", "#FFFFFFFF"):
+        with pytest.raises(WatermarkError) as exc:
+            _parse_color(bad)
+        assert isinstance(exc.value, ValueError)
+        assert exc.value.code == ErrorCode.INVALID_COLOR.value
 
 
 def test_parse_color_rgb_invalid_parts_raises():
-    with pytest.raises(ValueError, match="Color inválido"):
-        _parse_color("1,2")
-    with pytest.raises(ValueError, match="Color inválido"):
-        _parse_color("1,2,3,4")
+    for bad in ("1,2", "1,2,3,4"):
+        with pytest.raises(WatermarkError) as exc:
+            _parse_color(bad)
+        assert isinstance(exc.value, ValueError)
+        assert exc.value.code == ErrorCode.INVALID_COLOR.value
 
 
 def test_parse_color_rgb_out_of_range_raises():
-    with pytest.raises(ValueError, match="fuera de rango"):
-        _parse_color("-1, 0, 0")
-    with pytest.raises(ValueError, match="fuera de rango"):
-        _parse_color("0, 256, 0")
+    for bad in ("-1, 0, 0", "0, 256, 0"):
+        with pytest.raises(WatermarkError) as exc:
+            _parse_color(bad)
+        assert isinstance(exc.value, ValueError)
+        assert exc.value.code == ErrorCode.INVALID_COLOR.value
 
 
 # --- _luminance ---
@@ -115,6 +120,7 @@ def test_add_text_watermark_returns_image(sample_image):
     assert isinstance(result, Image.Image)
     assert result.size == sample_image.size
     assert result.mode == "RGBA"
+    assert result.tobytes() != sample_image.convert("RGBA").tobytes()
 
 
 # --- add_logo_watermark / add_logo_watermark_prepared ---
@@ -126,9 +132,25 @@ def test_add_logo_watermark_returns_image(sample_image, logo_path):
     assert result.size == sample_image.size
     assert result.mode == "RGBA"
 
+    dark = Image.new("RGB", (200, 100), "black")
+    dark_result = add_logo_watermark(dark, logo_path)
+    assert dark_result.tobytes() != dark.convert("RGBA").tobytes()
+
+
+def test_add_logo_watermark_missing_and_bomb(sample_image, logo_path, tmp_path, monkeypatch):
+    with pytest.raises(WatermarkError) as exc_missing:
+        add_logo_watermark(sample_image, tmp_path / "no_logo.png")
+    assert exc_missing.value.code == ErrorCode.LOGO_NOT_FOUND.value
+
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)
+    with pytest.raises(WatermarkError) as exc_bomb:
+        add_logo_watermark(sample_image, logo_path)
+    assert exc_bomb.value.code == ErrorCode.IMAGE_TOO_LARGE.value
+
 
 def test_add_logo_watermark_prepared_returns_image(sample_image, logo_path):
-    logo = Image.open(logo_path).convert("RGBA")
+    with Image.open(logo_path) as opened:
+        logo = opened.convert("RGBA")
     prepared = prepare_logo_for_image(
         logo=logo,
         image_size=sample_image.size,
@@ -147,7 +169,8 @@ def test_add_logo_watermark_prepared_returns_image(sample_image, logo_path):
 
 
 def test_prepare_logo_for_image_scale_width(logo_path):
-    logo = Image.open(logo_path).convert("RGBA")
+    with Image.open(logo_path) as opened:
+        logo = opened.convert("RGBA")
     # 200 * 0.25 = 50 width
     result = prepare_logo_for_image(
         logo=logo,
@@ -162,7 +185,8 @@ def test_prepare_logo_for_image_scale_width(logo_path):
 
 
 def test_prepare_logo_for_image_scale_longest(logo_path):
-    logo = Image.open(logo_path).convert("RGBA")
+    with Image.open(logo_path) as opened:
+        logo = opened.convert("RGBA")
     # max(200,100)=200, 200*0.25=50
     result = prepare_logo_for_image(
         logo=logo,
